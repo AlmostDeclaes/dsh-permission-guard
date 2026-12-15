@@ -59,6 +59,8 @@ test('client exports official-slot plugin and does not throw during registration
   exports.apply(ctx);
   assert.ok(registrations.has('conversation.input.permission'));
   assert.ok(registrations.has('conversation.composer'));
+  assert.equal(typeof registrations.get('conversation.input.permission').options.inject('session-test').revokeTemporary, 'function', 'user revoke RPC is wired through the permission control');
+  assert.match(clientSource, /revoke\.action/);
   assert.ok(registrations.get('conversation.input.permission').options.priority < 0, 'must outrank the shipped priority 0 control (lower wins)');
   assert.ok(registrations.get('conversation.composer').options.priority < 0, 'must run before the shipped composer chain entries');
 });

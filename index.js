@@ -265,6 +265,7 @@ export function apply(ctx) {
         if (endpoint === 'decide') return success(service.decideFromUser(payload?.requestId, payload));
         if (endpoint === 'claimEscalation') return success(service.claimEscalation(payload));
         if (endpoint === 'manualSwitch') return success(await service.manualSwitch(payload?.sessionId, payload?.preset));
+        if (endpoint === 'revokeTemporary') return success(service.revokeTemporaryForUser(payload?.sessionId));
         return failure('NOT_FOUND', `unknown permission-guard endpoint: ${endpoint}`);
       } catch (error) {
         return failure(typeof error?.code === 'string' ? error.code : 'PERMISSION_GUARD_ERROR', error instanceof Error ? error.message : String(error));

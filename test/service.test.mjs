@@ -479,3 +479,41 @@ test('denial guidance asks once without a grant, then retries the exact call onl
   f.service.claimEscalation({ sessionId: 'main', reason: 'escalate sandbox to danger-full-access: final', callId: 'guided-2', toolName: 'pwsh' });
   assert.equal(f.service.guidanceFor('main', base), base, 'exhausted grant restores the normal ask-once guidance');
 });
+
+test('user-facing cancel revokes every active temporary grant (count/once/time) without changing baseline or a permanent preset', async () => {
+  const f = fixture();
+  await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'count', count: 3, reason: 'count for user cancel' }, {});
+  await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'once', reason: 'once for user cancel' }, {});
+  let snap = f.service.snapshot('main');
+  assert.equal(snap.temporary.kind, 'count');
+  assert.equal(snap.temporary.remaining, 3);
+  assert.equal(snap.onceTickets.length, 1);
+  const first = f.service.revokeTemporaryForUser('main');
+  assert.equal(first.ok, true);
+  assert.equal(first.status, 'revoked');
+  assert.deepEqual(first.revoked.map((g) => g.kind).sort(), ['count', 'once']);
+  assert.equal(first.effectiveBefore, 'danger-full-access');
+  assert.equal(first.effectiveAfter, 'workspace-write');
+  snap = f.service.snapshot('main');
+  assert.equal(snap.temporary, null);
+  assert.equal(snap.onceTickets.length, 0);
+  assert.equal(snap.baseMode, 'workspace-write');
+  assert.equal(snap.effectiveMode, 'workspace-write');
+  assert.equal(first.snapshot.temporary, null);
+  assert.equal(f.service.claimEscalation({ sessionId: 'main', reason: 'escalate sandbox to danger-full-access: after cancel', callId: 'after-user-cancel' }).approved, false);
+  const again = f.service.revokeTemporaryForUser('main');
+  assert.equal(again.ok, false);
+  assert.equal(again.status, 'nothing-to-revoke');
+  // Timed quota follows the same immediate path.
+  await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'time', minutes: 1, seconds: 0, reason: 'time for user cancel' }, {});
+  assert.equal(f.service.snapshot('main').temporary.kind, 'time');
+  const timed = f.service.revokeTemporaryForUser('main');
+  assert.equal(timed.ok, true);
+  assert.equal(timed.revoked[0].kind, 'time');
+  assert.equal(f.service.snapshot('main').temporary, null);
+  // A permanent preset is not a temporary grant and must not be touched.
+  await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'permanent', reason: 'permanent stays' }, {});
+  const permanent = f.service.revokeTemporaryForUser('main');
+  assert.equal(permanent.ok, false);
+  assert.equal(f.service.snapshot('main').baseMode, 'danger-full-access');
+});

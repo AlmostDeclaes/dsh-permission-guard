@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const FULL_ACCESS = 'danger-full-access';
     const AUTO_REVIEW = 'auto';
     const REQUEST_PREFIX = 'permission-guard:request:';
+    const REVOKE_TEMPORARY = 'permission-guard:revoke-temporary';
     const MAX_COUNT = 1_000_000;
     const MAX_MINUTES = 1440;
 
@@ -44,6 +45,8 @@ window.__ModuleLoader__.load({
       'trigger.tempTitle': '用户已授予临时 {target}：{balance}。再次手动切换权限会结束当前临时额度。',
       'trigger.flashTitle': '刚刚使用了一次临时权限',
       'switch.failed': '切换权限模式失败：{message}',
+      'revoke.action': '撤销临时权限',
+      'revoke.failed': '撤销临时权限失败：{message}',
       'catalog.unavailable': '权限模式暂不可用',
       'catalog.retry': '重试',
       'approval.waiting': '等待审批',
@@ -122,6 +125,8 @@ window.__ModuleLoader__.load({
       'trigger.tempTitle': 'Temporary {target} granted: {balance}. Manually choosing a mode again ends the current temporary grant.',
       'trigger.flashTitle': 'A temporary privileged use was just consumed',
       'switch.failed': 'Could not switch permission mode: {message}',
+      'revoke.action': 'Revoke temporary permission',
+      'revoke.failed': 'Could not revoke temporary permission: {message}',
       'catalog.unavailable': 'Permission modes are unavailable',
       'catalog.retry': 'Retry',
       'approval.waiting': 'Waiting for approval',
@@ -373,7 +378,7 @@ window.__ModuleLoader__.load({
     // Permission mode control: official DSH Menu + RiskConfirmation + icons.
     // ---------------------------------------------------------------------
     function PermissionControl(props) {
-      const { locked, useProjection, t, loadCatalog, snapshot: fetchSnapshot, manualSwitch, syncPendingRequests, markSnapshotUses } = props;
+      const { locked, useProjection, t, loadCatalog, snapshot: fetchSnapshot, manualSwitch, revokeTemporary, syncPendingRequests, markSnapshotUses } = props;
       const tt = useMemo(() => makeT(t), [t]);
       const selection = useProjection('permissions');
       const [catalog, setCatalog] = useState(null);
@@ -487,6 +492,7 @@ window.__ModuleLoader__.load({
       const ariaLabel = balance === null ? tt('mode', { name: baseLabel }) : tt('trigger.balanceAria', { name: baseLabel, balance });
       const title = temp === null ? (optionForShown === undefined ? undefined : optionForShown.description) : tt('trigger.tempTitle', { target: baseLabel, balance });
 
+      const hasTemporary = temp !== null || (Array.isArray(grant?.onceTickets) && grant.onceTickets.length > 0);
       const items = catalog.options.map((option) => {
         const label = labelFor(option.value, option.name, tt);
         const decorated = option.value === AUTO_REVIEW
@@ -495,6 +501,10 @@ window.__ModuleLoader__.load({
         const icon = modeIcon(option.value, true, 14);
         return { id: option.value, label: decorated, ...(icon === null ? {} : { icon }) };
       });
+      if (hasTemporary) {
+        items.push({ type: 'separator', id: 'permission-guard:revoke-separator' });
+        items.push({ id: REVOKE_TEMPORARY, label: tt('revoke.action'), danger: true });
+      }
 
       const runSwitch = (mode) => {
         setFailure(null);
@@ -508,8 +518,23 @@ window.__ModuleLoader__.load({
         }).finally(() => { if (aliveRef.current) setPendingPick(null); });
       };
 
+      const runRevoke = () => {
+        if (typeof revokeTemporary !== 'function') return;
+        setFailure(null);
+        setPendingPick(REVOKE_TEMPORARY);
+        Promise.resolve().then(() => revokeTemporary()).then((result) => {
+          if (!aliveRef.current) return;
+          const next = result?.snapshot ?? result;
+          if (next !== null && next !== undefined) { setGrant(next); receivedAtRef.current = Date.now(); setReceiving(receivedAtRef.current); }
+        }).catch((error) => {
+          if (!aliveRef.current) return;
+          setFailure(tt('revoke.failed', { message: errorText(error) }));
+        }).finally(() => { if (aliveRef.current) setPendingPick(null); });
+      };
+
       const choose = (mode) => {
         setOpen(false);
+        if (mode === REVOKE_TEMPORARY) { if (hasTemporary) runRevoke(); return; }
         const isKnown = catalog.options.some((option) => option.value === mode);
         if (!isKnown) return;
         const activeShown = temp !== null ? exactMode(temp.target) : rawCurrent;
@@ -954,6 +979,7 @@ window.__ModuleLoader__.load({
           loadCatalog: () => fetchCatalog(ctx),
           snapshot: () => callGuard(ctx, 'snapshot', { sessionId }),
           manualSwitch: (preset) => callGuard(ctx, 'manualSwitch', { sessionId, preset }),
+          revokeTemporary: () => callGuard(ctx, 'revokeTemporary', { sessionId }),
           syncPendingRequests: (summaries) => syncClientRequests(sessionId, summaries),
           markSnapshotUses: (uses) => {
             if (sessionId === undefined) return;

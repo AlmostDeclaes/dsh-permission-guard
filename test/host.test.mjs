@@ -147,3 +147,16 @@ test('uncovered native sandbox escalations are suppressed without entering DSH n
   assert.equal(outcome, 'unavailable');
   assert.equal(nextCalls, 0, 'must not fall through to the native browser bridge without a covering grant');
 });
+
+
+test('user revoke RPC is exposed and reports nothing-to-revoke when no temporary grant is active', async () => {
+  const f = hostFixture();
+  f.apply(f.ctx);
+  const rpc = f.rpc.get('/permission-guard');
+  assert.equal(typeof rpc, 'function');
+  const result = await rpc('revokeTemporary', { sessionId: 'main' });
+  assert.equal(result.ok, true);
+  assert.equal(result.value.ok, false);
+  assert.equal(result.value.status, 'nothing-to-revoke');
+  assert.equal(result.value.snapshot.temporary, null);
+});

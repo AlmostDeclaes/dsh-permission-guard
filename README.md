@@ -2,11 +2,14 @@
 
 为 DSH `0.3.0-rc.1` 重做的会话权限插件（`@local/dsh-permission-guard`）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
+> **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
+
 ## 使用界面
 
 - **权限按钮**：复用 `@deepseek-ai/dsh-client-ui-primitives` 的官方 `Menu`、`RiskConfirmation`、`PermissionIcon*` 和 `IconChevronDownOutlineRegular`，不再手写菜单或风险弹窗。原版的勾选状态、三档/自动模式、风险勾选确认、键盘操作由官方组件负责。
 - **临时额度显示**：临时授权激活时，按钮显示申请的权限名及实时余额（`· 剩余 N 次` 或 `MM:SS`）。剩最后一次、最后 30 秒或达到 80% 阈值时转为黄色告警。
 - **临时权限图标**：每次实际消耗临时权限后，在对应 DSH 工具调用行 `[data-chat-call-id]` 原有图标前只加一个黄色的 DSH 官方档位图标，按临时授权的 `target` 选择：仅可查看 / 工作区内修改 / 完全权限（16px，使用官方 `PermissionIcon*` 的 SVG 路径）。不加边框、底色或文字徽标，也不替换任何官方工具渲染器。映射按真实工具 `callId` 关联并持久化在账本中，刷新或重启后仍能重画。
+- **用户撤销临时权限**：只要存在生效中的临时授权（按次数/按时间额度，或已领取的一次性凭证），点击权限按钮打开的菜单就会多出「撤销临时权限」按钮（破坏性样式）。点击后无需二次确认，立即清除该会话全部临时授权并恢复基础权限；永久预设不受影响。
 - **按钮闪烁**：扣减成功时，该权限所有者当前会话的按钮会以黄色闪一下（650 ms，支持减少动效偏好）。一次性凭证同样会闪；子代理消耗自己的额度只闪子代理的按钮，不误闪父代理。
 
 ## 模型工具
@@ -14,7 +17,7 @@
 | 工具 | 作用 |
 | --- | --- |
 | `permission_request` | 向用户（根代理）或直接父代理（子代理）申请权限。`targetMode` 是 `read-only / workspace-write / danger-full-access`；`grantType` 是 `once / count / time / permanent`，必须给出简洁具体的原因。 |
-| `permission_relinquish` | 模型自撤：只丢弃未用完的 `count/time` 额度，立即恢复基础权限；一次性凭证与永久切换不可用它撤销。 |
+| `permission_relinquish` | 模型自撤：只丢弃未用完的 `count/time` 额度，立即恢复基础权限；一次性凭证与永久切换不可用它撤销。用户则可通过权限菜单的「撤销临时权限」立即清除全部临时授权（含一次性凭证）。 |
 | `permission_review` | 父代理审核子代理申请：`approve / reject / escalate_to_user`，可修改授权类型与数量。 |
 | `permission_subagent` / `permission_subagent_fork` | 创建新/继承上下文的子代理时显式指定其权限，不得超过父代理当前有效权限。 |
 
@@ -119,4 +122,6 @@ node test/host.test.mjs
 - 额度耗尽后原始越界写入被 Windows ACL 拒绝，文件未创建；额度仍为 0/2。无覆盖时带 `sandbox_permissions` 的升权返回 `sandbox escalation ... no approval channel is available` 并注入 `permission_request` 引导，期间没有再弹原生审批卡。
 - 图标最终验收：修复后重新授予一次临时完全权限并越界写入，底部新调用行只显示黄色官方 Full-access 小图标，紧贴在原有 `>_` 图标之前，无边框、底色、右侧徽标；不再悬在外层块中间。另一次同类授予（once）也验证了临时权限用完自动恢复。`data-permission-guard-temp-mode` 对 read-only / workspace-write / danger-full-access 三种图标的映射由客户端单测覆盖。
 - 模型自撤验收：用户把模型期望的「完全权限、按次数 2」在表单中改为「完全权限、按时间 01:00」并批准；模型没有执行任何越界操作，随即调用 `permission_relinquish`，返回 `Self-revocation succeeded: discarded 00:56 unused active time`，账本中该 `time` 额度为 `revoked / remainingMs:0 / uses:0`，基线仍为 `workspace-write`，按钮回到「工作区内修改」。
+- 用户主动撤销验收（追加）：临时按次数授权生效（剩余 3 次）时，打开权限菜单实际出现红色危险行「撤销临时权限」；点击后账本中的活动额度立即变为 `revoked`、`remaining:0`，有效权限回到 `workspace-write`，按钮随即显示「工作区内修改」。用户撤销不改永久预设；一次性/计时/按次数统一清理由服务端单测覆盖（48 项测试通过）。
+- HMR 注意：客户端改动可经 HMR 立即更新，但宿主 RPC/服务改动只有重载插件（停用/启用或重启）后才生效；仅更新客户端时点击撤销会显示 `unknown permission-guard endpoint`。
 - 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。
