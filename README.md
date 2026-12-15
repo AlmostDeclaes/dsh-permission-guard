@@ -1,0 +1,122 @@
+# 权限守卫 · Permission guard
+
+为 DSH `0.3.0-rc.1` 重做的会话权限插件（`@local/dsh-permission-guard`）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+
+## 使用界面
+
+- **权限按钮**：复用 `@deepseek-ai/dsh-client-ui-primitives` 的官方 `Menu`、`RiskConfirmation`、`PermissionIcon*` 和 `IconChevronDownOutlineRegular`，不再手写菜单或风险弹窗。原版的勾选状态、三档/自动模式、风险勾选确认、键盘操作由官方组件负责。
+- **临时额度显示**：临时授权激活时，按钮显示申请的权限名及实时余额（`· 剩余 N 次` 或 `MM:SS`）。剩最后一次、最后 30 秒或达到 80% 阈值时转为黄色告警。
+- **临时权限图标**：每次实际消耗临时权限后，在对应 DSH 工具调用行 `[data-chat-call-id]` 原有图标前只加一个黄色的 DSH 官方档位图标，按临时授权的 `target` 选择：仅可查看 / 工作区内修改 / 完全权限（16px，使用官方 `PermissionIcon*` 的 SVG 路径）。不加边框、底色或文字徽标，也不替换任何官方工具渲染器。映射按真实工具 `callId` 关联并持久化在账本中，刷新或重启后仍能重画。
+- **按钮闪烁**：扣减成功时，该权限所有者当前会话的按钮会以黄色闪一下（650 ms，支持减少动效偏好）。一次性凭证同样会闪；子代理消耗自己的额度只闪子代理的按钮，不误闪父代理。
+
+## 模型工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `permission_request` | 向用户（根代理）或直接父代理（子代理）申请权限。`targetMode` 是 `read-only / workspace-write / danger-full-access`；`grantType` 是 `once / count / time / permanent`，必须给出简洁具体的原因。 |
+| `permission_relinquish` | 模型自撤：只丢弃未用完的 `count/time` 额度，立即恢复基础权限；一次性凭证与永久切换不可用它撤销。 |
+| `permission_review` | 父代理审核子代理申请：`approve / reject / escalate_to_user`，可修改授权类型与数量。 |
+| `permission_subagent` / `permission_subagent_fork` | 创建新/继承上下文的子代理时显式指定其权限，不得超过父代理当前有效权限。 |
+
+另注册运行时 `permission-guard` 技能；第一次沙箱拒绝时随引导一并注入，之后按需可用。
+
+### 四种授权
+
+- **仅此一次 (`once`)**：下一次实际越过原权限的操作使用一张一次性凭证；普通不越权的读写不消耗，也不长期抬高权限。
+- **按次数 (`count`)**：模型填写期望次数，用户可在审批面板改成任意其他类型和实际数值。只有实际越过原权限的操作才扣 1 次。
+- **按时间 (`time`)**：模型填写分/秒，用户可改。只在模型思考/生成时计时；工具执行、等待审批、空闲、进程停止均不计时。每个实际使用临时权限的操作都会消耗一次使用记录并标记。
+- **永久 (`permanent`)**：真正调用 DSH 原生 `permissionPresets.set` 改变基础权限；以后不会自动过期。若属于提高权限，审批面板还要再通过官方风险确认并勾选已知风险；降级或同档不弹永久升级警告。
+
+配额提醒：80% 阈值、最后 1 次、最后 30 秒、耗尽都会立即给模型反馈。耗尽后恢复原基础权限，模型需重新申请。
+
+### 怎么判断一次调用真的要临时权限
+
+不按工具名猜，也不按模型“声称”扣费。DSH 原生工具收到 `sandbox_permissions` 后，由沙箱层确认目标模式并调用 `approval.request`；请求中携带真实 `toolName` 与 `callId`。宿主/客户端在真正放行这次升权前调用 `claimEscalation`，账本按 `callId` 原子扣减一次并返回 `allowed-once`。结果：
+
+- 在基础权限内的读取或写入不会触发审批，不会扣次数/时间；模型即使拿着临时额度做普通事也不收费。
+- 真正越界的 `pwsh`、文件写入、外部命令以及 PTC 内层调用（只要走原生升权）会触发，并由 `claimEscalation` 标记为临时权限使用。
+- 重复 `callId` 不会重复扣费；耗尽的授权不会放行。
+- 模型自己不能调用 `claimEscalation` 或 `manualSwitch`：它们是仅连接内可供本插件客户端调用的 RPC；模型工具只能提出申请或自撤。
+
+原生调用是否可用某临时授权，最终仍由 DSH 沙箱决定；插件只自动回答“这次原生升权请求”。
+
+## 审批面板与权限申请
+
+审批面板由输入框 composer 的插件卡片呈现。用户可把模型请求的任意类型改成 `once/count/time/permanent`，并编辑实际次数或分秒；批准后按实际选择生效。取消/拒绝/超时均不放行也不扣现有额度；切换永久权限失败会留在面板显示错误。
+
+`permission_request` **始终**走插件自己的浏览器表单通道：权限按钮每 500 ms 拉取的会话快照里带上 `pendingUserRequests`，客户端把它注册为 composer 审批卡片，用户仍然必须点“同意授予/拒绝”。不走 DSH 原生 `approval.request()`：原生卡片只有“拒绝 / 允许一次”，不能携带可编辑的类型与实际额度。无论基础是 `workspace-write` 还是完全权限（含模型申请自我降级），都使用同一表单。这条通道不改变 DSH 原生沙箱或权限默认；模型不能用它自己批准。
+
+若基础不是完全权限、但用户人为把原生 approval policy 设为 `never`，原生沙箱不会发出 `approval/request`，因此次数/时间临时额度无法自动兑现；这种状态下只应批准永久授权，或把审批策略恢复为 `ask`。正常三档预设不会出现这个组合（`workspace-write` 对应 `ask`）。
+
+原生工具的超出基础权限操作：插件在宿主 `approval/request` waterfall 最前层（`{ prepend: true }`）拦截**沙箱升权**请求（原始 reason 为 `escalate sandbox to <mode>...`）。有覆盖的临时额度时，直接认领并返回 `allowed-once`；无覆盖时直接返回 `unavailable`（fail closed），不进入 DSH 自带的浏览器审批桥，也不再弹“允许一次 / 拒绝”卡片。随后 `tools/post-execute` 给模型注入引导，要求调用一次 `permission_request` 申请可编辑授权。非沙箱类的原生审批不拦截，保留 DSH 原有处理。
+
+## 子代理
+
+- 每个代理按自己的 `agent.id/sessionId` 有独立账本、基础权限和余额。打开子代理会话时按钮读取该子会话自己的状态。
+- `permission_subagent*` 创建时指定子权限。低于父基础权限：在 `subagent/start`（DSH 写完继承策略后、提交初始任务前）写入子代理自己的基础预设，避免被继承覆盖。高于父基础权限：只可从父代理当前 `count/time` 临时额度划拨，**全部剩余额度**转给子代理并成为子代理独立同类型额度，父余额相应扣减；独立计时/计数，不共享。没有可用额度则返回 `requires_escalation`，让父代理先申请或降低要求。
+- 子代理的 `permission_request` 通过 `subagents.sendMessage` 发给直接父代理并阻塞。父代理必须调用 `permission_review`：在自己基础权限内的授权可直接批准；高于父基础权限只能用父自己的同类型临时额度划拨；否则 `approve` 返回 `requires_escalation` 且申请保持等待，父可 `escalate_to_user` 让用户编辑表单。父代理自批会记录独立子额度并扣父额度；只是把父基础权限覆盖的请求转给子代理不扣父额度。
+
+## 拒绝引导与防碰壁
+
+`tools/post-execute` 只在**最终结果**识别 DSH 原生沙箱/审批拒绝，向下一轮模型上下文追加提示，不重写工具结果、不重试、不代授权：
+
+- 首次沙箱拒绝且没有生效授权：停止换命令/换路径/换工具；如果任务确实需要，只调用一次 `permission_request` 申请最窄足够权限，并说明原因。
+- 已有覆盖的一次性/次数/限时授权：明确告诉模型无需再次申请，只重试**完全相同的操作**一次，并带 `sandbox_permissions` 与理由；插件自动扣额放行。
+- 无覆盖的原生沙箱升权：不弹原生卡片，工具返回 `sandbox escalation ... no approval channel is available`，引导模型改走一次 `permission_request`。
+- 用户拒绝/取消：停止并解释，不自动重试或绕过。
+
+## 安装、停用与回滚
+
+仓库：<https://github.com/AlmostDeclaes/dsh-permission-guard>。克隆后，安装必须由用户在确认后执行 `plugin_manager install_bundle`（或 DSH 官方插件管理界面），不要手改 profile 清单。
+
+- 安装后按 DSH 提示重载/重启；若需要重启桌面端，先征求用户同意。
+- 停用：在「插件」中关闭 **权限守卫**，重启后恢复官方控件与原生权限控制。
+- 回滚：插件管理器卸载；不修改全局权限默认值，不安装服务/端口。
+- 运行时账本：`%DSH_PROFILE_DIR%\permission-guard\ledger.json`（测试可用环境变量 `DSH_PERMISSION_GUARD_STATE` 覆盖；空字符串禁持久化）。保存权限档、临时额度/已用 ID、次数/时间余额、最近使用记录；不保存模型输出、对话内容或凭据。模型生成中的墙钟基准不持久化，重启不会对停机时间计费。
+
+## 安全边界与已知限制
+
+- 不是新沙箱：DSH Windows ACL/沙箱/原生审批仍是执法者。永久授权与 DSH 原生切到 Full access 等同；此后没原生审批提示，请用权限按钮随时降级。
+- 一次/次数/时间经拦截原生升权后自动应答；无覆盖时返回 `unavailable` 失败关闭，不弹原生卡片，也未绕过原生沙箱或改写沙箱策略。
+- 撤销/手动切档会清除或取代未用完的临时额度并恢复基础权限；已经完成的操作、永久切换与历史黄色标记不会撤回。
+- 超时/取消等状态只释放等待；子代理请求等待 30 分钟超时。
+- 拒绝引导基于工具结果文本识别（`tools/post-execute` 的最终文本），无法从结构化结果完全区分“真实拒绝”和“成功结果里恰好引用了完整拒绝文案”（例如读取日志、源码或测试）。这种伪命中只会多注入一条提示，不会改变权限或账本。
+- 黄色临时权限图标基于 DSH 0.3.0-rc.1 的 `data-chat-call-id` DOM 契约与官方 `PermissionIcon*` SVG 路径；DSH 升级若改动属性或主题 token，需要更新 `client.js`（可降级为按钮余额仍工作，不影响权限安全）。
+- 若基础不是完全权限、但用户人为把原生 approval policy 设为 `never`，DSH 在进入 waterfall 前直接返回 `rejected`，因此次数/时间临时额度无法自动兑现，见上节。
+
+## 开发与验证
+
+零构建、无第三方运行时依赖（仅 Node 内置 + DSH 注入的 React/官方 primitives）。
+
+| 文件 | 职责 |
+| --- | --- |
+| `index.js` | Host 注册工具/技能/RPC/事件、子代理包装、拒绝引导注入 |
+| `client.js` | 权限按钮、官方 Menu/RiskConfirmation、审批卡片、按钮闪烁、调用行黄色标记 |
+| `lib/ledger.js` | 纯账本：四种授权、计数、时间、分配、撤销、序列化 |
+| `lib/service.js` | 授权服务、申请记录、用户/父代理审核、自动应答、持久化 |
+| `lib/protocol.js` / `lib/notices.js` / `lib/guidance.js` | 参数校验、模型提示、拒绝识别 |
+| `skills/permission-guard/SKILL.md` | 运行时技能正文 |
+
+单元测试（受限终端里逐个直接运行；`node --test` 子进程派发会被本机沙箱拦为 `spawn EPERM`）：
+
+```powershell
+cd dsh-permission-guard
+node test/ledger.test.mjs
+node test/service.test.mjs
+node test/guidance.test.mjs
+node test/client.test.mjs
+node test/host.test.mjs
+```
+
+覆盖四种授权、次数只在真实升权扣减、一次性不透支、80%/最后提醒、时间只在生成时计费、撤销/切档、重启持久化、父代理审核与额度划拨、`never` 策略下的浏览器表单回退、`callId` 映射/黄色标记/一次性闪烁记录、子代理分配顺序与拒绝引导。
+
+## 运行验收记录（2026-12-15，DSH 0.3.0-rc.1）
+
+- 已安装并在当前桌面 GUI 热重载；Client 插槽检查确认 `conversation.input.permission` 由优先级 -100 的插件控件接管（原生为 0，数值越小越优先）。
+- 通过插件权限菜单在 `workspace-write` ↔ `danger-full-access` 间切换：官方 `Menu` / `RiskConfirmation` 弹窗、风险勾选、账本同步均通过。
+- `permission_request`（完全权限，按次数 2）在真实 GUI 显示可编辑表单并被用户批准；返回 `ok:true / kind:count / grant.remaining:2`，账本持久化。
+- 两次在工作区外写入文件的真实 PTC 内层调用均自动放行，账本依次 `remaining 2→1→0`、`uses 0→1→2`、`exhausted`；按钮显示「完全权限 · 剩余 1 次」告警并自动回到「工作区内修改」，提示消息在 2→1（剩最后一次）和 1→0（耗尽）时注入。
+- 额度耗尽后原始越界写入被 Windows ACL 拒绝，文件未创建；额度仍为 0/2。无覆盖时带 `sandbox_permissions` 的升权返回 `sandbox escalation ... no approval channel is available` 并注入 `permission_request` 引导，期间没有再弹原生审批卡。
+- 图标最终验收：修复后重新授予一次临时完全权限并越界写入，底部新调用行只显示黄色官方 Full-access 小图标，紧贴在原有 `>_` 图标之前，无边框、底色、右侧徽标；不再悬在外层块中间。另一次同类授予（once）也验证了临时权限用完自动恢复。`data-permission-guard-temp-mode` 对 read-only / workspace-write / danger-full-access 三种图标的映射由客户端单测覆盖。
+- 模型自撤验收：用户把模型期望的「完全权限、按次数 2」在表单中改为「完全权限、按时间 01:00」并批准；模型没有执行任何越界操作，随即调用 `permission_relinquish`，返回 `Self-revocation succeeded: discarded 00:56 unused active time`，账本中该 `time` 额度为 `revoked / remainingMs:0 / uses:0`，基线仍为 `workspace-write`，按钮回到「工作区内修改」。
+- 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。

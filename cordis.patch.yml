@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-permission-guard
+      name: '@local/dsh-permission-guard'

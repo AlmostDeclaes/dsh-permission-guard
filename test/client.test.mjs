@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const clientSource = fs.readFileSync(path.join(HERE, '..', 'client.js'), 'utf8');
+
+class FakeRow {
+  constructor(callId) {
+    this.attrs = new Map([['data-chat-call-id', callId]]);
+  }
+  getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  hasAttribute(name) { return this.attrs.has(name); }
+}
+
+function loadClient({ document, MutationObserver } = {}) {
+  let exports;
+  const reactStub = {
+    Fragment: Symbol('Fragment'), createElement() {}, useCallback(fn) { return fn; }, useEffect() {}, useMemo(fn) { return fn(); }, useRef(value) { return { current: value }; }, useState(value) { return [value, () => {}]; },
+  };
+  const sandbox = {
+    window: { __ModuleLoader__: { load(def) { exports = def.factory((name) => name === 'react' ? reactStub : {}); } } },
+    document,
+    MutationObserver,
+    requestAnimationFrame() { return 1; },
+    cancelAnimationFrame() {},
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    console,
+  };
+  vm.runInNewContext(clientSource, sandbox, { filename: 'client.js' });
+  return exports;
+}
+
+function makeClientContext() {
+  const registrations = new Map();
+  const disposers = [];
+  const ctx = {
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); return dispose; },
+    locale: { register() { return () => {}; }, bind() { return (key) => key; }, resolveText(reason) { return reason; } },
+    uiSession: { registerPendingInteraction() { return () => () => {}; } },
+    slots: { inject(name, fn) { fn(); }, register(options, component) { registrations.set(options.name, { options, component }); return () => {}; } },
+    remote: { $on() { return () => {}; } },
+    sessions: { scopeOf() { return 'session-test'; } },
+    connection: { rpc: { call: async () => ({ ok: false, error: { code: 'TEST', message: 'not used' } }) } },
+  };
+  return { ctx, registrations, disposers };
+}
+
+test('client exports official-slot plugin and does not throw during registration', () => {
+  const exports = loadClient();
+  assert.equal(typeof exports.apply, 'function');
+  assert.deepEqual(Array.from(exports.inject), ['sessions', 'remote', 'remote.permissionPresets', 'uiSession', 'slots', 'locale', 'connection']);
+  const { ctx, registrations } = makeClientContext();
+  exports.apply(ctx);
+  assert.ok(registrations.has('conversation.input.permission'));
+  assert.ok(registrations.has('conversation.composer'));
+  assert.ok(registrations.get('conversation.input.permission').options.priority < 0, 'must outrank the shipped priority 0 control (lower wins)');
+  assert.ok(registrations.get('conversation.composer').options.priority < 0, 'must run before the shipped composer chain entries');
+});
+
+test('snapshot usage records decorate the exact rendered call rows and clear stale marks', () => {
+  const rows = ['call-count', 'call-once', 'call-timer', 'unrelated-call'].map((id) => new FakeRow(id));
+  const fakeDocument = {
+    body: {},
+    querySelectorAll(selector) {
+      if (selector === '[data-chat-call-id]') return rows;
+      if (selector === '[data-permission-guard-temp-use]') return rows.filter((row) => row.hasAttribute('data-permission-guard-temp-use'));
+      return [];
+    },
+  };
+  const exports = loadClient({ document: fakeDocument, MutationObserver: class { observe() {} disconnect() {} } });
+  try {
+    const { ctx, registrations, disposers } = makeClientContext();
+    exports.apply(ctx);
+    const reg = registrations.get('conversation.input.permission');
+    const injected = reg.options.inject('session-test');
+    injected.markSnapshotUses([
+      { seq: 1, ownerId: 'session-test', useId: 'call-count', kind: 'count', remainingAfter: 2, target: 'danger-full-access', flash: true },
+      { seq: 2, ownerId: 'session-test', useId: 'call-once', kind: 'once', target: 'workspace-write', flash: true },
+      { seq: 3, ownerId: 'session-test', useId: 'call-timer', kind: 'time', remainingMsAfter: 1500, target: 'read-only', flash: true },
+      { seq: 4, ownerId: 'other-session', useId: 'unrelated-call', kind: 'count', remainingAfter: 1, flash: true },
+    ]);
+    assert.equal(rows[0].getAttribute('data-permission-guard-temp-use'), 'count');
+    assert.equal(rows[0].getAttribute('data-permission-guard-temp-label'), '临时权限 · 剩 2 次');
+    assert.equal(rows[0].getAttribute('data-permission-guard-temp-mode'), 'danger-full-access');
+    assert.equal(rows[1].getAttribute('data-permission-guard-temp-mode'), 'workspace-write');
+    assert.equal(rows[2].getAttribute('data-permission-guard-temp-mode'), 'read-only');
+    assert.equal(rows[1].getAttribute('data-permission-guard-temp-use'), 'once');
+    assert.equal(rows[1].getAttribute('data-permission-guard-temp-label'), '临时权限 · 一次性');
+    assert.equal(rows[2].getAttribute('data-permission-guard-temp-use'), 'time');
+    assert.equal(rows[2].getAttribute('data-permission-guard-temp-label'), '临时权限 · 剩 00:02');
+    assert.equal(rows[3].getAttribute('data-permission-guard-temp-use'), null, 'the same callId in another session is not marked');
+
+    injected.markSnapshotUses([
+      { seq: 5, ownerId: 'session-test', useId: 'call-timer', kind: 'count', remainingAfter: 0, flash: true },
+    ]);
+    assert.equal(rows[0].getAttribute('data-permission-guard-temp-use'), null, 'marks for calls outside this snapshot are cleared');
+    assert.equal(rows[1].getAttribute('data-permission-guard-temp-label'), null);
+    assert.equal(rows[2].getAttribute('data-permission-guard-temp-use'), 'count');
+    assert.equal(rows[2].getAttribute('data-permission-guard-temp-label'), '临时权限 · 本次用完');
+
+    injected.markSnapshotUses([]);
+    assert.equal(rows.filter((row) => row.hasAttribute('data-permission-guard-temp-use')).length, 0);
+    for (const dispose of disposers.reverse()) { try { dispose(); } catch { /* none */ } }
+  } finally { /* sandboxed globals die with this test */ }
+});

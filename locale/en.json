@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Permission guard",
+    "description": "Restores the DSH permission menu with official primitives and adds model-requested one-shot, count, timed, and permanent grants. Edit the type and amount in the approval form; privileged calls are marked yellow and the permission button flashes when temporary quota is used."
+  }
+}

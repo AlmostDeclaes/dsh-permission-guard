@@ -1,0 +1,55 @@
+{
+  "name": "@local/dsh-permission-guard",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Restores DSH's permission control with official components and adds model-requested once/count/time/permanent grants, editable approval forms, independent clocks, subagent review, and yellow temporary-use marks.",
+  "license": "MIT",
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "client.js",
+    "skills",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session"
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AlmostDeclaes/dsh-permission-guard.git"
+  },
+  "homepage": "https://github.com/AlmostDeclaes/dsh-permission-guard#readme",
+  "bugs": {
+    "url": "https://github.com/AlmostDeclaes/dsh-permission-guard/issues"
+  },
+  "author": "AlmostDeclaes"
+}
