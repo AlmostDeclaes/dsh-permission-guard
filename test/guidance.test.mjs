@@ -69,7 +69,7 @@ test('notice message matches the UserMessage shape expected by additionalContext
 test('post-execute hook preserves downstream decision and prepends guidance', async () => {
   let handler;
   process.env.DSH_PERMISSION_GUARD_STATE = '';
-  const ctx = { get() { return undefined; }, on(name, fn) { if (name === 'tools/post-execute') handler = fn; } };
+  const ctx = { get() { return undefined; }, inject() {}, on(name, fn) { if (name === 'tools/post-execute') handler = fn; } };
   apply(ctx);
   assert.equal(typeof handler, 'function');
   const existing = createNoticeMessage('downstream context');
@@ -86,7 +86,7 @@ test('post-execute hook preserves downstream decision and prepends guidance', as
 test('post-execute hook is a no-op for a benign result', async () => {
   let handler;
   process.env.DSH_PERMISSION_GUARD_STATE = '';
-  apply({ get() { return undefined; }, on(name, fn) { if (name === 'tools/post-execute') handler = fn; } });
+  apply({ get() { return undefined; }, inject() {}, on(name, fn) { if (name === 'tools/post-execute') handler = fn; } });
   const downstream = { kind: 'accept', content: [{ type: 'text', text: 'ok' }] };
   const decision = await handler({}, { content: [{ type: 'text', text: 'ok' }], isError: false }, async () => downstream);
   assert.equal(decision, downstream);

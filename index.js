@@ -1,5 +1,5 @@
 /**
- * Host half of Permission guard for DSH 0.3.0-rc.1.
+ * Host half of Permission guard for DSH 0.3.0-rc.1 and 0.3.0-rc.2.
  *
  * DSH remains the enforcement authority. This plugin adds a model-facing
  * permission request broker, a grant ledger, parent-agent review, and
@@ -253,27 +253,32 @@ export function apply(ctx) {
   }
 
   // Browser bridge: private authenticated logical channel on the built-in connection.
-  const connection = ctx.get('connection');
-  if (connection !== undefined && typeof connection?.rpc?.handle === 'function') {
-    const handler = async (endpoint, payload) => {
-      try {
-        if (endpoint === 'snapshot') return success(service.snapshot(payload?.sessionId));
-        if (endpoint === 'getRequest') {
-          const value = service.getRequest(payload?.requestId);
-          return value === null ? failure('NOT_FOUND', 'permission request was not found or has expired') : success(value);
-        }
-        if (endpoint === 'decide') return success(service.decideFromUser(payload?.requestId, payload));
-        if (endpoint === 'claimEscalation') return success(service.claimEscalation(payload));
-        if (endpoint === 'manualSwitch') return success(await service.manualSwitch(payload?.sessionId, payload?.preset));
-        if (endpoint === 'revokeTemporary') return success(service.revokeTemporaryForUser(payload?.sessionId));
-        return failure('NOT_FOUND', `unknown permission-guard endpoint: ${endpoint}`);
-      } catch (error) {
-        return failure(typeof error?.code === 'string' ? error.code : 'PERMISSION_GUARD_ERROR', error instanceof Error ? error.message : String(error));
+  const handler = async (endpoint, payload) => {
+    try {
+      if (endpoint === 'snapshot') return success(service.snapshot(payload?.sessionId));
+      if (endpoint === 'getRequest') {
+        const value = service.getRequest(payload?.requestId);
+        return value === null ? failure('NOT_FOUND', 'permission request was not found or has expired') : success(value);
       }
-    };
-    const registration = connection.rpc.handle('/permission-guard', handler);
-    ctx.effect(() => () => { Promise.resolve(registration).then((dispose) => { if (typeof dispose === 'function') return dispose(); }).catch(() => {}); }, 'permission-guard: RPC channel');
-  }
+      if (endpoint === 'decide') return success(service.decideFromUser(payload?.requestId, payload));
+      if (endpoint === 'claimEscalation') return success(service.claimEscalation(payload));
+      if (endpoint === 'manualSwitch') return success(await service.manualSwitch(payload?.sessionId, payload?.preset));
+      if (endpoint === 'revokeTemporary') return success(service.revokeTemporaryForUser(payload?.sessionId));
+      return failure('NOT_FOUND', `unknown permission-guard endpoint: ${endpoint}`);
+    } catch (error) {
+      return failure(typeof error?.code === 'string' ? error.code : 'PERMISSION_GUARD_ERROR', error instanceof Error ? error.message : String(error));
+    }
+  };
+  // DSH 0.3.0-rc.2 provides `connection` asynchronously: the built-in provider
+  // itself waits via ctx.inject, so sampling ctx.get('connection') once during
+  // apply may see undefined and silently lose the RPC channel. Wait for both the
+  // optional connection service and the WebServer it mounts routes on. Cordis
+  // runs this callback when they become ready and disposes its route on unload.
+  ctx.inject(['connection', 'webServer'], (bridgeCtx) => {
+    const connection = bridgeCtx.get('connection');
+    if (typeof connection?.rpc?.handle !== 'function') return;
+    connection.rpc.handle('/permission-guard', handler);
+  });
 
   // Native sandbox escalations covered by a temporary grant answer themselves.
   // Prepend: DSH's own browser bridge is an earlier listener; without this

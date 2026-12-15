@@ -4,7 +4,7 @@ import { apply } from '../index.js';
 
 process.env.DSH_PERMISSION_GUARD_STATE = '';
 
-function hostFixture() {
+function hostFixture({ deferBridge = false } = {}) {
   const handlers = new Map();
   const tools = new Map();
   const skills = [];
@@ -22,6 +22,8 @@ function hostFixture() {
     current: (session) => modes.get(session.id) ?? 'workspace-write',
     set: (session, preset) => { presetCalls.push({ sessionId: session.id, preset }); modes.set(session.id, preset); session.mode = preset; },
   };
+  const connectionService = { rpc: { handle(channel, handler) { rpc.set(channel, handler); return () => {}; } } };
+  const webServer = {};
   const services = {
     tools: { register(definition) { tools.set(definition.name, definition); return () => tools.delete(definition.name); } },
     skills: { register(definition) { skills.push(definition); return () => {}; } },
@@ -30,7 +32,8 @@ function hostFixture() {
     agents: { get: (id) => agents.get(id) },
     sandboxPolicy: { resolve: ({ session }) => ({ mode: modes.get(session.id) ?? 'workspace-write' }) },
     permissionPresets,
-    connection: { rpc: { handle(channel, handler) { rpc.set(channel, handler); return () => {}; } } },
+    connection: connectionService,
+    webServer,
     subagents: {
       async startActivation(options) {
         const session = { id: options.childId, header: { origin: 'subagent', parentSession: options.parent.id, name: options.name ?? 'kid', label: options.label } };
@@ -46,12 +49,27 @@ function hostFixture() {
       },
     },
   };
+  const pendingInjects = [];
   const ctx = {
     effect(fn) { return fn(); },
     on(name, fn, options) { if (!handlers.has(name)) handlers.set(name, []); handlers.get(name).push(fn); listeners.push({ name, fn, options }); return () => {}; },
     get(name) { return services[name]; },
+    inject(deps, callback) {
+      if (deps.every((name) => services[name] !== undefined)) callback(ctx);
+      else pendingInjects.push({ deps, callback, ctx });
+      return () => {};
+    },
   };
-  return { apply, ctx, handlers, tools, skills, rpc, modes, agents, sessions, presetCalls, services, main, listeners };
+  if (deferBridge) { delete services.connection; delete services.webServer; }
+  const provide = (name, value) => {
+    services[name] = value;
+    for (let i = 0; i < pendingInjects.length;) {
+      const entry = pendingInjects[i];
+      if (entry.deps.every((dep) => services[dep] !== undefined)) { pendingInjects.splice(i, 1); entry.callback(entry.ctx); }
+      else i += 1;
+    }
+  };
+  return { apply, ctx, handlers, tools, skills, rpc, modes, agents, sessions, presetCalls, services, main, listeners, pendingInjects, provide, connectionService, webServer };
 }
 
 test('host registers all five model tools, runtime skill and private RPC channel', () => {
@@ -159,4 +177,19 @@ test('user revoke RPC is exposed and reports nothing-to-revoke when no temporary
   assert.equal(result.value.ok, false);
   assert.equal(result.value.status, 'nothing-to-revoke');
   assert.equal(result.value.snapshot.temporary, null);
+});
+test('host waits for connection and webServer to appear before mounting the RPC channel (rc.2 async services)', async () => {
+  const f = hostFixture({ deferBridge: true });
+  f.apply(f.ctx);
+  assert.equal(f.rpc.has('/permission-guard'), false, 'no route is registered before its dependencies exist');
+  assert.equal(f.pendingInjects.length, 1);
+  assert.deepEqual(f.pendingInjects[0].deps, ['connection', 'webServer']);
+  f.provide('connection', f.connectionService);
+  assert.equal(f.rpc.has('/permission-guard'), false, 'connection alone is not enough to mount a route');
+  f.provide('webServer', f.webServer);
+  assert.equal(f.rpc.has('/permission-guard'), true, 'the channel is mounted once both dependencies arrive');
+  assert.equal(f.pendingInjects.length, 0);
+  const result = await f.rpc.get('/permission-guard')('snapshot', { sessionId: 'main' });
+  assert.equal(result.ok, true);
+  assert.equal(result.value.baseMode, 'workspace-write');
 });

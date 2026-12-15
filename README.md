@@ -1,6 +1,6 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做的会话权限插件（`@local/dsh-permission-guard`）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.1）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
@@ -111,7 +111,7 @@ node test/client.test.mjs
 node test/host.test.mjs
 ```
 
-覆盖四种授权、次数只在真实升权扣减、一次性不透支、80%/最后提醒、时间只在生成时计费、撤销/切档、重启持久化、父代理审核与额度划拨、`never` 策略下的浏览器表单回退、`callId` 映射/黄色标记/一次性闪烁记录、子代理分配顺序与拒绝引导。
+覆盖四种授权、次数只在真实升权扣减、一次性不透支、80%/最后提醒、时间只在生成时计费、撤销/切档、重启持久化、父代理审核与额度划拨、`never` 策略下的浏览器表单回退、`callId` 映射/黄色标记/一次性闪烁记录、子代理分配顺序、拒绝引导，以及 rc.2 可选服务延迟出现时的 RPC 路由注册。
 
 ## 运行验收记录（2026-12-15，DSH 0.3.0-rc.1）
 
@@ -125,3 +125,11 @@ node test/host.test.mjs
 - 用户主动撤销验收（追加）：临时按次数授权生效（剩余 3 次）时，打开权限菜单实际出现红色危险行「撤销临时权限」；点击后账本中的活动额度立即变为 `revoked`、`remaining:0`，有效权限回到 `workspace-write`，按钮随即显示「工作区内修改」。用户撤销不改永久预设；一次性/计时/按次数统一清理由服务端单测覆盖（48 项测试通过）。
 - HMR 注意：客户端改动可经 HMR 立即更新，但宿主 RPC/服务改动只有重载插件（停用/启用或重启）后才生效；仅更新客户端时点击撤销会显示 `unknown permission-guard endpoint`。
 - 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。
+
+## 兼容性更新（2026-12-16，DSH 0.3.0-rc.2）
+
+DSH 自动更新到 `0.3.0-rc.2` 后，重启桌面端时所有会话的权限按钮都显示 `工作区内修改 · transport failure for /permission-guard/snapshot: HTTP 405`。
+
+- **原因**：rc.2 的 `connection` 服务由内置插件通过 `ctx.inject` 延迟提供。旧版 Host 只在自身 `apply` 时同步采样一次 `ctx.get('connection')`；当时服务还未就绪，于是静默跳过 RPC 通道注册。POST 请求落到 WebServer 的静态回退路由，得到 `405 Allow: GET, HEAD`。
+- **修复（v2.0.1）**：Host 改用 `ctx.inject(['connection', 'webServer'], callback)`，等两个可选服务都就绪后再调用 `connection.rpc.handle('/permission-guard', handler)`；服务或插件卸载时由 Cordis 自动释放路由。`engines.dsh` 保持 `^0.3.0-rc.1`，没有跳过或放宽版本检查。
+- **验证**：`test/host.test.mjs` 新增「connection / webServer 晚到后自动挂上 RPC 通道」的回归用例，`test/guidance.test.mjs` 的测试桩同步支持 `ctx.inject`；49 项单测全部通过。修复后运行中的实际端点不再返回 405：未认证探针改为 `401`（前缀路由已挂载、凭据由 DSH 校验），桌面窗口底部权限按钮恢复为正常的「工作区内修改」，`transport failure` 消失。
