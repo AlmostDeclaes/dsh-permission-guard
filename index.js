@@ -86,8 +86,14 @@ export function apply(ctx) {
   const skillInjected = new Set();
   const pendingChildPermissions = new Map();
 
-  const tools = ctx.get('tools');
-  if (tools !== undefined && typeof tools.register === 'function') {
+  // DSH 0.3.0-rc.2 may apply profile plugins before optional services such as
+  // `tools` exist (they are published asynchronously during startup / preset
+  // activation). Wait for the service via ctx.inject instead of sampling
+  // ctx.get('tools') once; a cold start otherwise silently loses every model
+  // tool below while event listeners keep running.
+  ctx.inject(['tools'], (toolsCtx) => {
+    const tools = toolsCtx.get('tools');
+    if (tools === undefined || typeof tools.register !== 'function') return;
     const requestDefinition = {
       name: REQUEST_TOOL_NAME,
       description: 'Request a DSH permission grant from the user, or from your parent agent if you are a subagent. Use after a sandbox permission denial or when a task truly needs wider access. targetMode is the narrowest sufficient mode. grantType: once = one ticket for the next boundary-crossing operation; count = integer `count` privileged uses; time = `minutes` + `seconds` of active model-generation time only; permanent = real standing switch requiring a warning. The user can edit the actual type and amount. A temporary grant is spent only by operations that actually exceed your original permission. Never repeatedly retry a denied operation; ask once with a reason. To request together with an operation, issue this tool call and the operation in the same assistant turn, request first; in PTC await this tool then call the operation.',
@@ -140,9 +146,9 @@ export function apply(ctx) {
       },
     };
 
-    ctx.effect(() => tools.register(requestDefinition), 'permission-guard: permission_request tool');
-    ctx.effect(() => tools.register(relinquishDefinition), 'permission-guard: permission_relinquish tool');
-    ctx.effect(() => tools.register(reviewDefinition), 'permission-guard: permission_review tool');
+    toolsCtx.effect(() => tools.register(requestDefinition), 'permission-guard: permission_request tool');
+    toolsCtx.effect(() => tools.register(relinquishDefinition), 'permission-guard: permission_relinquish tool');
+    toolsCtx.effect(() => tools.register(reviewDefinition), 'permission-guard: permission_review tool');
 
     for (const [toolName, provider] of [['permission_subagent', 'spawn'], ['permission_subagent_fork', 'fork']]) {
       const definition = {
@@ -200,9 +206,9 @@ export function apply(ctx) {
           }
         },
       };
-      ctx.effect(() => tools.register(definition), `permission-guard: ${toolName} tool`);
+      toolsCtx.effect(() => tools.register(definition), `permission-guard: ${toolName} tool`);
     }
-  }
+  });
 
   // Establish a child's explicitly requested permission after DSH has written
   // its delegated policy overrides, but before its initial task is submitted.
@@ -238,10 +244,13 @@ export function apply(ctx) {
     }
   });
 
-  // Runtime skill + automatic first-denial lesson injection.
-  const skills = ctx.get('skills');
-  if (skills !== undefined && typeof skills.register === 'function') {
-    ctx.effect(() => skills.register({
+  // Runtime skill + automatic first-denial lesson injection. The skills
+  // registry is another optional service that can arrive after this plugin's
+  // initial apply on rc.2; wait for it instead of sampling once.
+  ctx.inject(['skills'], (skillsCtx) => {
+    const skills = skillsCtx.get('skills');
+    if (skills === undefined || typeof skills.register !== 'function') return;
+    skillsCtx.effect(() => skills.register({
       name: 'permission-guard',
       description: 'How to request once/count/time/permanent DSH permissions, use or revoke quota, and delegate permission to subagents without repeatedly hitting sandbox denials.',
       whenToUse: 'Automatically relevant after a sandbox permission denial or when work needs wider access than the current permission.',
@@ -250,7 +259,7 @@ export function apply(ctx) {
       invocation: { modelInvocable: true, userInvocable: true },
       resourceBase: { kind: 'opaque', description: 'Permission guard runtime skill bundled by the local plugin.' },
     }), 'permission-guard: runtime skill');
-  }
+  });
 
   // Browser bridge: private authenticated logical channel on the built-in connection.
   const handler = async (endpoint, payload) => {

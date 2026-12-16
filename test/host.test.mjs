@@ -4,7 +4,7 @@ import { apply } from '../index.js';
 
 process.env.DSH_PERMISSION_GUARD_STATE = '';
 
-function hostFixture({ deferBridge = false } = {}) {
+function hostFixture({ deferBridge = false, deferTools = false, deferSkills = false } = {}) {
   const handlers = new Map();
   const tools = new Map();
   const skills = [];
@@ -24,9 +24,11 @@ function hostFixture({ deferBridge = false } = {}) {
   };
   const connectionService = { rpc: { handle(channel, handler) { rpc.set(channel, handler); return () => {}; } } };
   const webServer = {};
+  const toolService = { register(definition) { tools.set(definition.name, definition); return () => tools.delete(definition.name); } };
+  const skillService = { register(definition) { skills.push(definition); return () => {}; } };
   const services = {
-    tools: { register(definition) { tools.set(definition.name, definition); return () => tools.delete(definition.name); } },
-    skills: { register(definition) { skills.push(definition); return () => {}; } },
+    tools: toolService,
+    skills: skillService,
     approval: { effectivePolicy: () => 'ask', request: async () => { throw new Error('native approval should not be called in this test'); } },
     sessions: { get: (id) => sessions.get(id) },
     agents: { get: (id) => agents.get(id) },
@@ -61,6 +63,8 @@ function hostFixture({ deferBridge = false } = {}) {
     },
   };
   if (deferBridge) { delete services.connection; delete services.webServer; }
+  if (deferTools) delete services.tools;
+  if (deferSkills) delete services.skills;
   const provide = (name, value) => {
     services[name] = value;
     for (let i = 0; i < pendingInjects.length;) {
@@ -69,7 +73,7 @@ function hostFixture({ deferBridge = false } = {}) {
       else i += 1;
     }
   };
-  return { apply, ctx, handlers, tools, skills, rpc, modes, agents, sessions, presetCalls, services, main, listeners, pendingInjects, provide, connectionService, webServer };
+  return { apply, ctx, handlers, tools, skills, rpc, modes, agents, sessions, presetCalls, services, main, listeners, pendingInjects, provide, connectionService, webServer, toolService, skillService };
 }
 
 test('host registers all five model tools, runtime skill and private RPC channel', () => {
@@ -192,4 +196,22 @@ test('host waits for connection and webServer to appear before mounting the RPC 
   const result = await f.rpc.get('/permission-guard')('snapshot', { sessionId: 'main' });
   assert.equal(result.ok, true);
   assert.equal(result.value.baseMode, 'workspace-write');
+});
+
+test('cold start: model tools and runtime skill register once delayed tools/skills services appear', async () => {
+  const f = hostFixture({ deferTools: true, deferSkills: true });
+  f.apply(f.ctx);
+  assert.equal(f.tools.size, 0, 'tools service was not ready during apply');
+  assert.equal(f.skills.length, 0, 'skills service was not ready during apply');
+  assert.equal(f.rpc.has('/permission-guard'), true, 'RPC readiness does not depend on tools/skills');
+  assert.equal(f.listeners.filter((entry) => entry.name === 'approval/request').length, 1, 'approval hook is still active for accurate guidance');
+  assert.deepEqual(f.pendingInjects.map((entry) => entry.deps), [['tools'], ['skills']]);
+  f.provide('tools', f.toolService);
+  assert.deepEqual([...f.tools.keys()].sort(), ['permission_relinquish', 'permission_request', 'permission_review', 'permission_subagent', 'permission_subagent_fork']);
+  assert.equal(f.skills.length, 0, 'skill waits for its own service');
+  assert.equal(typeof f.tools.get('permission_request').execute, 'function');
+  f.provide('skills', f.skillService);
+  assert.equal(f.skills.length, 1);
+  assert.equal(f.skills[0].name, 'permission-guard');
+  assert.equal(f.pendingInjects.length, 0);
 });

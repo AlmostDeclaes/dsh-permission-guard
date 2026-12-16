@@ -1,6 +1,6 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.1）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.2）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
@@ -111,7 +111,7 @@ node test/client.test.mjs
 node test/host.test.mjs
 ```
 
-覆盖四种授权、次数只在真实升权扣减、一次性不透支、80%/最后提醒、时间只在生成时计费、撤销/切档、重启持久化、父代理审核与额度划拨、`never` 策略下的浏览器表单回退、`callId` 映射/黄色标记/一次性闪烁记录、子代理分配顺序、拒绝引导，以及 rc.2 可选服务延迟出现时的 RPC 路由注册。
+覆盖四种授权、次数只在真实升权扣减、一次性不透支、80%/最后提醒、时间只在生成时计费、撤销/切档、重启持久化、父代理审核与额度划拨、`never` 策略下的浏览器表单回退、`callId` 映射/黄色标记/一次性闪烁记录、子代理分配顺序、拒绝引导，以及 rc.2 可选服务延迟出现时的 RPC 路由、模型工具与运行时技能注册。
 
 ## 运行验收记录（2026-12-15，DSH 0.3.0-rc.1）
 
@@ -128,8 +128,20 @@ node test/host.test.mjs
 
 ## 兼容性更新（2026-12-16，DSH 0.3.0-rc.2）
 
-DSH 自动更新到 `0.3.0-rc.2` 后，重启桌面端时所有会话的权限按钮都显示 `工作区内修改 · transport failure for /permission-guard/snapshot: HTTP 405`。
+DSH 更新到 `0.3.0-rc.2` 后，可选服务改为异步就绪。本插件在当天暴露出两处同源的启动时序问题，分别由 v2.0.1 与 v2.0.2 修复。
+
+### v2.0.1：权限按钮 `transport failure … HTTP 405`
+
+DSH 自动更新后，重启桌面端时所有会话的权限按钮都显示 `工作区内修改 · transport failure for /permission-guard/snapshot: HTTP 405`。
 
 - **原因**：rc.2 的 `connection` 服务由内置插件通过 `ctx.inject` 延迟提供。旧版 Host 只在自身 `apply` 时同步采样一次 `ctx.get('connection')`；当时服务还未就绪，于是静默跳过 RPC 通道注册。POST 请求落到 WebServer 的静态回退路由，得到 `405 Allow: GET, HEAD`。
-- **修复（v2.0.1）**：Host 改用 `ctx.inject(['connection', 'webServer'], callback)`，等两个可选服务都就绪后再调用 `connection.rpc.handle('/permission-guard', handler)`；服务或插件卸载时由 Cordis 自动释放路由。`engines.dsh` 保持 `^0.3.0-rc.1`，没有跳过或放宽版本检查。
-- **验证**：`test/host.test.mjs` 新增「connection / webServer 晚到后自动挂上 RPC 通道」的回归用例，`test/guidance.test.mjs` 的测试桩同步支持 `ctx.inject`；49 项单测全部通过。修复后运行中的实际端点不再返回 405：未认证探针改为 `401`（前缀路由已挂载、凭据由 DSH 校验），桌面窗口底部权限按钮恢复为正常的「工作区内修改」，`transport failure` 消失。
+- **修复**：Host 改用 `ctx.inject(['connection', 'webServer'], callback)`，等两个可选服务都就绪后再调用 `connection.rpc.handle('/permission-guard', handler)`；服务或插件卸载时由 Cordis 自动释放路由。
+- **验证**：`test/host.test.mjs` 新增「connection / webServer 晚到后自动挂上 RPC 通道」的回归用例，`test/guidance.test.mjs` 的测试桩同步支持 `ctx.inject`。修复后实际端点不再返回 405：未认证探针改为 `401`（前缀路由已挂载、凭据由 DSH 校验），桌面窗口底部权限按钮恢复为正常的「工作区内修改」。
+
+### v2.0.2：冷启动后模型工具缺失，引导与实际能力不一致
+
+再次冷启动后，新会话的 PTC SDK 里没有 `permission_request` 等工具；模型尝试 `tools.permission_request` 得到 `is not a function`。但本插件的 `approval/request` 拦截和拒绝引导照常生效，所以界面出现「去申请许可」的提示却没有申请入口，`plugin_manager` 等越权操作只能返回 `sandbox escalation ... no approval channel is available`。
+
+- **原因**：v2.0.1 只把 `connection/webServer` 改成注入等待；`tools` 与 `skills` 仍在 `apply` 时用 `ctx.get` 采样一次。冷启动时这两个可选服务尚未提供，五个模型工具和运行时技能被静默跳过。热重载时服务已就绪，因此上一轮热重载验收没有暴露它。
+- **修复**：模型工具注册移入 `ctx.inject(['tools'], toolsCtx => …)`，并在 `toolsCtx` 上注册清理效果；运行时技能同理改用 `ctx.inject(['skills'], …)`。服务就绪后自动注册，服务或插件卸载时自动释放。`engines.dsh` 保持 `^0.3.0-rc.1`，没有跳过或放宽版本检查。
+- **验证**：`test/host.test.mjs` 新增冷启动回归：`tools`/`skills` 尚未出现时不注册，随后到达时五个工具与 `permission-guard` 技能补齐；`approval/request` 钩子和 RPC 仍正常。50 项测试全部通过。热重载后的实际 PTC `tools` 已包含 `permission_request / permission_relinquish / permission_review / permission_subagent / permission_subagent_fork`，技能目录也恢复了 `permission-guard`。**仍需重启一次 DSH 做最终冷启动验收**（不能用热重载代替）。
