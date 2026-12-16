@@ -8,6 +8,8 @@ whenToUse: Automatically after a sandbox permission denial or when a task genuin
 
 The original DSH file policy still runs. A denial is a **permission boundary**, not a transient error. Do not retry the same command, change paths, or switch tools to get around it.
 
+**If a tool was just blocked:** do not retry it or look for a workaround. If the task truly needs wider access, call `permission_request` once with the narrowest sufficient `targetMode`, an appropriate `grantType`, and a short, specific reason. If the user rejects or cancels the request, stop and explain what access was needed. The sections below give the full rules.
+
 ## Tools you can call
 
 ### `permission_request`

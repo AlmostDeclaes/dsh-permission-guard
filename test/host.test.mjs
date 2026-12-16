@@ -134,26 +134,67 @@ test('a native delegation override written after agent/created cannot undo the a
   assert.equal(f.modes.get(childId), 'read-only');
 });
 
-test('post-execute adds denial guidance once and the runtime skill only on the first denial; benign results pass through', async () => {
+test('post-execute injects skill only on first permission failure; later failures only add one short reminder; benign pass through', async () => {
   const f = hostFixture();
   f.apply(f.ctx);
   const handler = f.handlers.get('tools/post-execute')[0];
-  const denial = { content: [{ type: 'text', text: 'Error: cannot write "E:/outside/a.txt"\n[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions + justification]' }], isError: true };
+  const denialText = 'Error: cannot write "E:/outside/a.txt"\n[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions + justification]';
+  const denial = { isError: true, content: [{ type: 'text', text: denialText }], error: { message: denialText } };
   let downstreamCalls = 0;
   const next = async () => { downstreamCalls += 1; return { kind: 'accept', content: denial.content }; };
-  const first = await handler({ name: 'write', agent: { id: 'main' } }, denial, next);
+  const first = await handler({ name: 'write', agent: { id: 'main' }, callId: 'call-a', rootCallId: 'call-a', toolStep: {} }, denial, next);
   assert.equal(downstreamCalls, 1);
   assert.equal(first.kind, 'accept');
-  assert.equal(first.additionalContexts.length, 2);
-  assert.match(first.additionalContexts[0].content[0].text, /permission_request/);
-  assert.match(first.additionalContexts[1].content[0].text, /skill_instructions/);
-  const second = await handler({ name: 'write', agent: { id: 'main' } }, denial, next);
-  assert.equal(second.additionalContexts.length, 1, 'runtime skill is not re-injected on every denial');
+  assert.equal(first.additionalContexts.length, 1, 'first failure is a single skill-only injection, not skill plus guidance');
+  const firstText = first.additionalContexts[0].content[0].text;
+  assert.match(firstText, /^<skill_content name="permission-guard">/);
+  assert.match(firstText, /permission_request/);
+  assert.match(firstText, /If a tool was just blocked/);
+  const second = await handler({ name: 'write', agent: { id: 'main' }, callId: 'call-b', rootCallId: 'call-b', toolStep: {} }, denial, next);
+  assert.equal(second.additionalContexts.length, 1, 'later failure has only one short reminder');
+  const secondText = second.additionalContexts[0].content[0].text;
+  assert.doesNotMatch(secondText, /skill_instructions/, 'runtime skill is never re-injected');
+  assert.match(secondText, /^\[permission-guard\] The sandbox denied this call/);
   const benign = { kind: 'accept', content: [{ type: 'text', text: 'ok' }] };
-  const third = await handler({ name: 'write', agent: { id: 'main' } }, { content: benign.content, isError: false }, async () => benign);
+  const third = await handler({ name: 'write', agent: { id: 'main' }, callId: 'call-c', rootCallId: 'call-c', toolStep: {} }, { content: benign.content, isError: false }, async () => benign);
   assert.equal(third, benign);
 });
 
+test('one PTC failure chain gets only the first injection; a separate step gets the reminder', async () => {
+  const f = hostFixture();
+  f.apply(f.ctx);
+  const handler = f.handlers.get('tools/post-execute')[0];
+  const marker = 'sandbox escalation to "danger-full-access" requires approval, but no approval channel is available';
+  const nested = { isError: true, content: [{ type: 'text', text: `Error: ToolCallError: ${marker}` }], error: { message: `ToolCallError: ${marker}` } };
+  const outer = { isError: true, content: [{ type: 'text', text: `Error: code run failed (exception): ${marker}` }], error: { message: `code run failed (exception): ToolCallError: ${marker}` } };
+  const accept = async () => ({ kind: 'accept' });
+  const step = { turn: 1, step: 1 };
+  const nestedResult = await handler({ name: 'pwsh', agent: { id: 'main' }, callId: 'call-root:ptc:1', rootCallId: 'call-root', toolStep: step }, nested, accept);
+  assert.equal(nestedResult.additionalContexts.length, 1, 'nested failure injects the first skill only');
+  assert.match(nestedResult.additionalContexts[0].content[0].text, /^<skill_content name="permission-guard">/);
+  assert.doesNotMatch(nestedResult.additionalContexts[0].content[0].text, /No temporary grant covered/, 'first injection is the skill alone');
+  const outerResult = await handler({ name: 'run_code', agent: { id: 'main' }, callId: 'call-root', rootCallId: 'call-root', toolStep: step }, outer, accept);
+  assert.equal(outerResult.additionalContexts, undefined, 'root run_code failure after its nested failure adds nothing');
+  const siblingResult = await handler({ name: 'run_code', agent: { id: 'main' }, callId: 'call-sibling', rootCallId: 'call-sibling', toolStep: step }, outer, accept);
+  assert.equal(siblingResult.additionalContexts, undefined, 'another root call in the same model step is deduplicated too');
+  const nextStepResult = await handler({ name: 'run_code', agent: { id: 'main' }, callId: 'call-next', rootCallId: 'call-next', toolStep: { turn: 1, step: 2 } }, outer, accept);
+  assert.equal(nextStepResult.additionalContexts.length, 1, 'a later model step gets exactly one short reminder');
+  assert.doesNotMatch(nextStepResult.additionalContexts[0].content[0].text, /skill_instructions/);
+  assert.match(nextStepResult.additionalContexts[0].content[0].text, /call permission_request exactly once/);
+});
+
+test('same rootCallId without a ToolStep is still deduplicated', async () => {
+  const f = hostFixture();
+  f.apply(f.ctx);
+  const handler = f.handlers.get('tools/post-execute')[0];
+  const marker = 'ToolCallError: sandbox escalation to "danger-full-access" requires approval, but no approval channel is available';
+  const failure = { isError: true, content: [{ type: 'text', text: marker }], error: { message: marker } };
+  const accept = async () => ({ kind: 'accept' });
+  const first = await handler({ name: 'run_code', agent: { id: 'main' }, callId: 'root-without-step', rootCallId: 'root-without-step' }, failure, accept);
+  assert.equal(first.additionalContexts.length, 1);
+  const second = await handler({ name: 'run_code', agent: { id: 'main' }, callId: 'root-without-step', rootCallId: 'root-without-step' }, failure, accept);
+  assert.equal(second.additionalContexts, undefined);
+});
 
 test('uncovered native sandbox escalations are suppressed without entering DSH native approval', async () => {
   const f = hostFixture();

@@ -328,19 +328,49 @@ export function apply(ctx) {
   });
 
   // Denial guidance, model-facing usage/quota notices, and the one-time skill injection.
+  // `tools/post-execute` runs for every nested PTC call and AGAIN for the root
+  // `run_code`, so one denied operation reaches this listener more than once.
+  // DSH passes the same ToolStep object to all calls in one model step; keep
+  // step/root delivery markers so a failure chain adds only one message set.
+  const guidedSteps = new WeakSet();
+  const guidedRoots = new Set();
+  function guidanceAlreadyDelivered(exec) {
+    const step = exec?.toolStep;
+    if (step !== null && typeof step === 'object' && guidedSteps.has(step)) return true;
+    const rootId = typeof exec?.rootCallId === 'string' ? exec.rootCallId : null;
+    return rootId !== null && guidedRoots.has(rootId);
+  }
+  function rememberGuidance(exec) {
+    const step = exec?.toolStep;
+    if (step !== null && typeof step === 'object') guidedSteps.add(step);
+    const rootId = typeof exec?.rootCallId === 'string' ? exec.rootCallId : null;
+    if (rootId !== null) {
+      guidedRoots.add(rootId);
+      if (guidedRoots.size > 4096) guidedRoots.delete(guidedRoots.values().next().value);
+    }
+  }
   ctx.on('tools/post-execute', async (exec, result, next) => {
     const downstream = await next();
     const ownerId = exec?.agent?.id;
     const baseGuidance = guidanceForResult(result);
     const guidance = typeof ownerId === 'string' && service.ledger.has(ownerId) ? service.guidanceFor(ownerId, baseGuidance) : baseGuidance;
     const texts = [];
-    if (guidance !== null) texts.push(guidance.text);
+    if (guidance !== null && !guidanceAlreadyDelivered(exec)) {
+      rememberGuidance(exec);
+      if (typeof ownerId === 'string' && !skillInjected.has(ownerId)) {
+        skillInjected.add(ownerId);
+        // First permission failure: inject only the runtime skill. Its opening
+        // section already states the immediate action, avoiding a second
+        // overlapping notice. Preserve an adapted retry instruction if a
+        // ticket/timed grant means the generic denial guidance would be wrong.
+        texts.push(`<skill_content name="permission-guard">\n<skill_instructions>\n${skillBody}\n</skill_instructions>\n</skill_content>`);
+        if (baseGuidance !== null && guidance.text !== baseGuidance.text) texts.push(guidance.text);
+      } else {
+        texts.push(guidance.text);
+      }
+    }
     if (typeof ownerId === 'string') {
       for (const notice of service.drainNotices(ownerId)) texts.push(notice);
-      if (guidance !== null && !skillInjected.has(ownerId)) {
-        skillInjected.add(ownerId);
-        texts.push(`<skill_content name="permission-guard">\n<skill_instructions>\n${skillBody}\n</skill_instructions>\n</skill_content>`);
-      }
     }
     if (texts.length === 0) return downstream;
     return {
