@@ -312,7 +312,7 @@ window.__ModuleLoader__.load({
     function labelFor(value, name, t) {
       const key = PRESET_KEYS[value];
       if (key !== undefined) { const label = t(key); if (label !== key) return label; }
-      if (typeof name === 'string' && name.length > 0) return name;
+      if (typeof name === 'string' && name.length > 0) return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) ? titleCaseKebab(name) : name;
       return titleCaseKebab(value);
     }
     function formatDurationMs(ms) {
@@ -365,7 +365,11 @@ window.__ModuleLoader__.load({
       const rpc = ctx?.connection?.rpc;
       if (rpc === undefined || typeof rpc.call !== 'function') throw new Error('DSH connection RPC is unavailable');
       const result = await rpc.call('/permission-guard', endpoint, payload ?? {});
-      if (result === null || result?.ok !== true) throw new Error(result?.error?.message || result?.error?.code || 'permission-guard request failed');
+      if (result === null || result?.ok !== true) {
+        const error = new Error(result?.error?.message || result?.error?.code || 'permission-guard request failed');
+        if (typeof result?.error?.code === 'string') error.code = result.error.code;
+        throw error;
+      }
       return result.value;
     }
     async function fetchCatalog(ctx) {
@@ -378,7 +382,7 @@ window.__ModuleLoader__.load({
     // Permission mode control: official DSH Menu + RiskConfirmation + icons.
     // ---------------------------------------------------------------------
     function PermissionControl(props) {
-      const { locked, useProjection, t, loadCatalog, snapshot: fetchSnapshot, manualSwitch, revokeTemporary, syncPendingRequests, markSnapshotUses } = props;
+      const { locked, useProjection, t, loadCatalog, snapshot: fetchSnapshot, manualSwitch, revokeTemporary, syncPendingRequests, markSnapshotUses, isLive } = props;
       const tt = useMemo(() => makeT(t), [t]);
       const selection = useProjection('permissions');
       const [catalog, setCatalog] = useState(null);
@@ -390,6 +394,7 @@ window.__ModuleLoader__.load({
       const [failure, setFailure] = useState(null);
       const [grant, setGrant] = useState(null);
       const [snapshotFailure, setSnapshotFailure] = useState(null);
+      const [offline, setOffline] = useState(() => typeof isLive === 'function' && !isLive());
       const [receiving, setReceiving] = useState(0);
       const [flashOn, setFlashOn] = useState(false);
       const [, setClockTick] = useState(0);
@@ -410,9 +415,14 @@ window.__ModuleLoader__.load({
       }, []);
 
       useEffect(() => {
+        if (offline) return undefined;
         let active = true;
         const pull = async () => {
           try {
+            if (typeof isLive === 'function' && !isLive()) {
+              if (active) { setSnapshotFailure(null); setGrant(null); setOffline(true); }
+              return;
+            }
             const next = await fetchSnapshot();
             if (!active || next === null || next === undefined) return;
             const now = Date.now();
@@ -443,7 +453,17 @@ window.__ModuleLoader__.load({
             }
           } catch (error) {
             // Keep the last known balance; the Host remains authoritative.
-            if (active) setSnapshotFailure(errorText(error));
+            if (!active) return;
+            if (error?.code === 'UNKNOWN_SESSION') {
+              // The session became idle between polls: match the shipped
+              // PermissionSelect's read-only Custom state instead of leaking
+              // the transport message into the permission label.
+              setSnapshotFailure(null);
+              setGrant(null);
+              setOffline(true);
+            } else {
+              setSnapshotFailure(errorText(error));
+            }
           }
         };
         pull();
@@ -453,7 +473,7 @@ window.__ModuleLoader__.load({
           clearInterval(interval);
           if (flashTimerRef.current !== null) { clearTimeout(flashTimerRef.current); flashTimerRef.current = null; }
         };
-      }, []);
+      }, [offline, isLive]);
 
       const temp = grant?.temporary ?? null;
       useEffect(() => {
@@ -488,7 +508,7 @@ window.__ModuleLoader__.load({
         : temp?.kind === 'time'
           ? displayMs <= 30000 || displayMs * 5 <= temp.totalMs
           : false;
-      const busy = pendingPick !== null;
+      const busy = pendingPick !== null || offline;
       const ariaLabel = balance === null ? tt('mode', { name: baseLabel }) : tt('trigger.balanceAria', { name: baseLabel, balance });
       const title = temp === null ? (optionForShown === undefined ? undefined : optionForShown.description) : tt('trigger.tempTitle', { target: baseLabel, balance });
 
@@ -507,6 +527,7 @@ window.__ModuleLoader__.load({
       }
 
       const runSwitch = (mode) => {
+        if (offline) return;
         setFailure(null);
         setPendingPick(mode);
         Promise.resolve().then(() => manualSwitch(mode)).then((next) => {
@@ -519,7 +540,7 @@ window.__ModuleLoader__.load({
       };
 
       const runRevoke = () => {
-        if (typeof revokeTemporary !== 'function') return;
+        if (offline || typeof revokeTemporary !== 'function') return;
         setFailure(null);
         setPendingPick(REVOKE_TEMPORARY);
         Promise.resolve().then(() => revokeTemporary()).then((result) => {
@@ -533,6 +554,7 @@ window.__ModuleLoader__.load({
       };
 
       const choose = (mode) => {
+        if (offline) return;
         setOpen(false);
         if (mode === REVOKE_TEMPORARY) { if (hasTemporary) runRevoke(); return; }
         const isKnown = catalog.options.some((option) => option.value === mode);
@@ -975,17 +997,26 @@ window.__ModuleLoader__.load({
         name: 'conversation.input.permission',
         priority: -100,
         locale: NS,
-        inject: (sessionId) => ({
-          loadCatalog: () => fetchCatalog(ctx),
-          snapshot: () => callGuard(ctx, 'snapshot', { sessionId }),
-          manualSwitch: (preset) => callGuard(ctx, 'manualSwitch', { sessionId, preset }),
-          revokeTemporary: () => callGuard(ctx, 'revokeTemporary', { sessionId }),
-          syncPendingRequests: (summaries) => syncClientRequests(sessionId, summaries),
-          markSnapshotUses: (uses) => {
-            if (sessionId === undefined) return;
-            updateTemporaryUseMarks(uses.filter((use) => use.ownerId === sessionId), (use) => temporaryUseLabel(use, makeT(ctx.locale.bind(NS))));
-          },
-        }),
+        inject: (sessionId) => {
+          const isLive = () => {
+            if (sessionId === undefined) return false;
+            try { return ctx.sessions?.binding?.(sessionId)?.session !== undefined; } catch { return false; }
+          };
+          return {
+            isLive,
+            loadCatalog: () => fetchCatalog(ctx),
+            // DSH materializes only live sessions. An idle archived subagent is
+            // read-only: do not poll or display UNKNOWN_SESSION transport errors.
+            snapshot: () => isLive() ? callGuard(ctx, 'snapshot', { sessionId }) : Promise.resolve(null),
+            manualSwitch: (preset) => callGuard(ctx, 'manualSwitch', { sessionId, preset }),
+            revokeTemporary: () => isLive() ? callGuard(ctx, 'revokeTemporary', { sessionId }) : Promise.resolve(null),
+            syncPendingRequests: (summaries) => syncClientRequests(sessionId, summaries),
+            markSnapshotUses: (uses) => {
+              if (sessionId === undefined) return;
+              updateTemporaryUseMarks(uses.filter((use) => use.ownerId === sessionId), (use) => temporaryUseLabel(use, makeT(ctx.locale.bind(NS))));
+            },
+          };
+        },
       }, PermissionControl));
 
       ctx.slots.inject('conversation.composer', () => ctx.slots.register({

@@ -36,21 +36,24 @@ function loadClient({ document, MutationObserver } = {}) {
   return exports;
 }
 
-function makeClientContext() {
+function makeClientContext({ live = true } = {}) {
   const registrations = new Map();
   const disposers = [];
+  let rpcCalls = 0;
   const ctx = {
     effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); return dispose; },
     locale: { register() { return () => {}; }, bind() { return (key) => key; }, resolveText(reason) { return reason; } },
     uiSession: { registerPendingInteraction() { return () => () => {}; } },
     slots: { inject(name, fn) { fn(); }, register(options, component) { registrations.set(options.name, { options, component }); return () => {}; } },
     remote: { $on() { return () => {}; } },
-    sessions: { scopeOf() { return 'session-test'; } },
-    connection: { rpc: { call: async () => ({ ok: false, error: { code: 'TEST', message: 'not used' } }) } },
+    sessions: {
+      scopeOf() { return 'session-test'; },
+      binding(id) { return live && id === 'session-test' ? { session: { id } } : undefined; },
+    },
+    connection: { rpc: { call: async () => { rpcCalls += 1; return { ok: false, error: { code: 'TEST', message: 'not used' } }; } } },
   };
-  return { ctx, registrations, disposers };
+  return { ctx, registrations, disposers, rpcCalls: () => rpcCalls };
 }
-
 test('client exports official-slot plugin and does not throw during registration', () => {
   const exports = loadClient();
   assert.equal(typeof exports.apply, 'function');
@@ -63,6 +66,32 @@ test('client exports official-slot plugin and does not throw during registration
   assert.match(clientSource, /revoke\.action/);
   assert.ok(registrations.get('conversation.input.permission').options.priority < 0, 'must outrank the shipped priority 0 control (lower wins)');
   assert.ok(registrations.get('conversation.composer').options.priority < 0, 'must run before the shipped composer chain entries');
+});
+
+test('inactive session is read-only and never polls snapshot RPC', async () => {
+  const exports = loadClient();
+  const dead = makeClientContext({ live: false });
+  exports.apply(dead.ctx);
+  const reg = dead.registrations.get('conversation.input.permission');
+  const injected = reg.options.inject('session-test');
+  assert.equal(injected.isLive(), false);
+  assert.equal(await injected.snapshot(), null);
+  assert.equal(await injected.revokeTemporary(), null);
+  assert.equal(dead.rpcCalls(), 0, 'idle archived subagent must not hit snapshot/revoke RPC');
+  assert.match(clientSource, /setOffline\(true\)/);
+  assert.match(clientSource, /if \(offline\) return undefined;/);
+  assert.match(clientSource, /return \/\^\[a-z0-9\]\+\(-\[a-z0-9\]\+\)\*\$\/\.test\(name\) \? titleCaseKebab\(name\) : name/);
+});
+
+test('live session uses snapshot RPC and callGuard preserves UNKNOWN_SESSION error code', async () => {
+  const exports = loadClient();
+  const live = makeClientContext();
+  exports.apply(live.ctx);
+  const reg = live.registrations.get('conversation.input.permission');
+  const injected = reg.options.inject('session-test');
+  assert.equal(injected.isLive(), true);
+  await assert.rejects(injected.snapshot(), (error) => { assert.equal(error.code, 'TEST'); return true; });
+  assert.equal(live.rpcCalls(), 1);
 });
 
 test('snapshot usage records decorate the exact rendered call rows and clear stale marks', () => {

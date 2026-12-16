@@ -1,12 +1,13 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.3）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.4）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
 ## 使用界面
 
 - **权限按钮**：复用 `@deepseek-ai/dsh-client-ui-primitives` 的官方 `Menu`、`RiskConfirmation`、`PermissionIcon*` 和 `IconChevronDownOutlineRegular`，不再手写菜单或风险弹窗。原版的勾选状态、三档/自动模式、风险勾选确认、键盘操作由官方组件负责。
+- **非活跃子代理**：点开其他会话中已经停止、没有活跃会话实例的子代理时，权限控件按官方 `PermissionSelect` 的只读 `Custom` 外观显示（本插件中文/英文字典沿用官方名称规则），不轮询 `permission-guard` 账本，不显示内部会话 UUID 或 `session is not live` 错误，也不会打开切换菜单。
 - **临时额度显示**：临时授权激活时，按钮显示申请的权限名及实时余额（`· 剩余 N 次` 或 `MM:SS`）。剩最后一次、最后 30 秒或达到 80% 阈值时转为黄色告警。
 - **临时权限图标**：每次实际消耗临时权限后，在对应 DSH 工具调用行 `[data-chat-call-id]` 原有图标前只加一个黄色的 DSH 官方档位图标，按临时授权的 `target` 选择：仅可查看 / 工作区内修改 / 完全权限（16px，使用官方 `PermissionIcon*` 的 SVG 路径）。不加边框、底色或文字徽标，也不替换任何官方工具渲染器。映射按真实工具 `callId` 关联并持久化在账本中，刷新或重启后仍能重画。
 - **用户撤销临时权限**：只要存在生效中的临时授权（按次数/按时间额度，或已领取的一次性凭证），点击权限按钮打开的菜单就会多出「撤销临时权限」按钮（破坏性样式）。点击后无需二次确认，立即清除该会话全部临时授权并恢复基础权限；永久预设不受影响。
@@ -132,6 +133,14 @@ node test/host.test.mjs
 ## 兼容性更新（2026-12-16，DSH 0.3.0-rc.2）
 
 DSH 更新到 `0.3.0-rc.2` 后，可选服务改为异步就绪。本插件在当天暴露出两处同源的启动时序问题，分别由 v2.0.1 与 v2.0.2 修复。
+
+### v2.0.4：空闲子代理的权限控件显示 `custom · session is not live`
+
+从其他会话点开已停止、没有活跃实例的子代理时，底部权限控件显示 `custom · session is not live: <uuid>`。
+
+- **原因**：DSH 只物化活跃会话，`ctx.sessions.binding(sessionId)?.session` 对空闲子代理为空；原生 `permissions` 投影仍给出 `custom`。旧客户端每 500 ms 轮询本插件 `snapshot`，Host 的 `ensureOwner` 因拿不到活跃会话抛出 `UNKNOWN_SESSION`，控件又把异常消息原样拼到模式名后。该子代理从未在本插件建立账户，所以这不是账本数据丢失，也不代表它仍在运行。
+- **修复**：`client.js` 在注入时用 `sessions.binding(sessionId)?.session` 判断会话是否活跃；非活跃会话跳过 `snapshot` / `revokeTemporary` 轮询并锁定控件，按官方 `displayPermissionPreset` 的规则显示标题化的 `Custom`。活跃会话的快照 `callGuard` 现在保留 `error.code`，如果会话在轮询途中变为空闲，收到 `UNKNOWN_SESSION` 后立即清掉临时授权显示并转为只读状态，不再把传输错误写进按钮文字。Host 权限判定和账本均未改变。
+- **验证**：`test/client.test.mjs` 新增非活跃会话不调用 RPC 且返回只读空快照、活跃会话仍使用 RPC 且错误保留 `code` 的回归；`test/guidance.test.mjs` 11 项、`test/host.test.mjs` 10 项、`test/client.test.mjs` 4 项、`test/ledger.test.mjs` 14 项、`test/service.test.mjs` 17 项，共 56 项全部通过。
 
 ### v2.0.3：一次权限失败重复注入三份上下文
 
