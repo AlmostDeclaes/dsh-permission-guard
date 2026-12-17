@@ -64,6 +64,8 @@ window.__ModuleLoader__.load({
       'req.target': '申请权限',
       'req.current': '当前 {name}',
       'req.requested': '模型期望：{summary}',
+      'req.requestedTopUp': '模型申请追加：{summary}',
+      'req.topUpHint': '这是额度追加：批准后会累加到当前剩余额度和总额度，不会覆盖原有额度；追加模式下不能选「仅此一次」，只能增加当前类型的额度或选择永久。',
       'req.actual': '实际授予类型（可修改）',
       'req.type.once': '仅此一次',
       'req.type.count': '按次数',
@@ -144,6 +146,8 @@ window.__ModuleLoader__.load({
       'req.target': 'Requested permission',
       'req.current': 'Current: {name}',
       'req.requested': 'Model requested: {summary}',
+      'req.requestedTopUp': 'Model requested additional quota: {summary}',
+      'req.topUpHint': 'Quota top-up: the approved amount is added to both the remaining and total quota, never overwritten. One-shot is unavailable for a top-up; you may add more of the active kind or choose permanent.',
       'req.actual': 'Actual grant type (editable)',
       'req.type.once': 'Once',
       'req.type.count': 'By count',
@@ -755,6 +759,19 @@ window.__ModuleLoader__.load({
       return tt('req.summary.' + request.grantType);
     }
 
+    // Units are suffixes: the reader sees [x] 分 [y] 秒. The aria-label keeps
+    // each unlabelled numeric input announceable by assistive technology.
+    function buildTimeFields(h, tt, { minutesStr, secondsStr, busy, onMinutesChange, onSecondsChange }) {
+      const field = (unitKey, value, onChange) => h('label', { className: 'pg-reqField pg-timeField' },
+        h('input', {
+          className: 'pg-number pg-timeNumber', type: 'text', inputMode: 'numeric', pattern: '[0-9]*', value, disabled: busy, 'aria-label': tt(unitKey), onChange,
+        }),
+        h('span', { className: 'pg-timeUnit' }, tt(unitKey)));
+      return h('div', { className: 'pg-reqFields pg-timeFields' },
+        field('req.minutes', minutesStr, onMinutesChange),
+        field('req.seconds', secondsStr, onSecondsChange));
+    }
+
     function PermissionRequestPanel({ approval, t, loadRequest, decideRequest }) {
       const tt = useMemo(() => makeT(t), [t]);
       const activeRef = useRef(true);
@@ -839,7 +856,8 @@ window.__ModuleLoader__.load({
       const targetLabel = labelFor(targetMode, targetMode, tt);
       const currentLabel = labelFor(record.baseMode, record.baseMode, tt);
       const downgrade = record.relation === 'downgrade';
-      const typeIds = ['once', 'count', 'time', 'permanent'];
+      const topUpKind = record.topUp === true ? record.topUpKind : null;
+      const typeIds = topUpKind === 'count' ? ['count', 'permanent'] : topUpKind === 'time' ? ['time', 'permanent'] : ['once', 'count', 'time', 'permanent'];
       const onKeyDown = (event) => {
         if (event.defaultPrevented || busy || warningOpen) return;
         const target = event.target instanceof Element ? event.target : null;
@@ -864,18 +882,15 @@ window.__ModuleLoader__.load({
             }), tt('req.countUnit')))
         : null;
       const timeFields = actualType === 'time'
-        ? h('div', { className: 'pg-reqFields' },
-          h('label', { className: 'pg-reqField' }, tt('req.minutes'), h('input', {
-            className: 'pg-number', type: 'text', inputMode: 'numeric', pattern: '[0-9]*', value: minutesStr, disabled: busy, 'aria-label': tt('req.minutes'),
-            onChange: (event) => setMinutesStr(event.target.value.replace(/[^0-9]/g, '').slice(0, 4)),
-          })),
-          h('label', { className: 'pg-reqField' }, tt('req.seconds'), h('input', {
-            className: 'pg-number', type: 'text', inputMode: 'numeric', pattern: '[0-9]*', value: secondsStr, disabled: busy, 'aria-label': tt('req.seconds'),
-            onChange: (event) => setSecondsStr(event.target.value.replace(/[^0-9]/g, '').slice(0, 2)),
-          })))
+        ? buildTimeFields(h, tt, {
+          minutesStr, secondsStr, busy,
+          onMinutesChange: (event) => setMinutesStr(event.target.value.replace(/[^0-9]/g, '').slice(0, 4)),
+          onSecondsChange: (event) => setSecondsStr(event.target.value.replace(/[^0-9]/g, '').slice(0, 2)),
+        })
         : null;
       const typeEditor = h(Fragment, null,
-        h('div', { className: 'pg-reqRequested' }, tt('req.requested', { summary: typeSummary(request, tt) })),
+        h('div', { className: 'pg-reqRequested' }, tt(topUpKind === null ? 'req.requested' : 'req.requestedTopUp', { summary: typeSummary(request, tt) })),
+        topUpKind === null ? null : h('p', { className: 'pg-reqHint' }, tt('req.topUpHint')),
         h('div', { className: 'pg-reqSection' },
           h('span', { className: 'pg-reqLabel' }, tt('req.actual')),
           typeButtons, countField, timeFields,
@@ -1036,6 +1051,6 @@ window.__ModuleLoader__.load({
       });
     }
 
-    return { inject, apply };
+    return { inject, apply, __test: { buildTimeFields } };
   },
 });

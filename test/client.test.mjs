@@ -140,3 +140,26 @@ test('snapshot usage records decorate the exact rendered call rows and clear sta
     for (const dispose of disposers.reverse()) { try { dispose(); } catch { /* none */ } }
   } finally { /* sandboxed globals die with this test */ }
 });
+
+test('time inputs render before their unit suffixes, and top-up mode offers no once button', () => {
+  const exports = loadClient();
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
+  const tt = (key) => ({ 'req.minutes': '分', 'req.seconds': '秒' }[key] ?? key);
+  const tree = exports.__test.buildTimeFields(h, tt, { minutesStr: '1', secondsStr: '30', busy: false, onMinutesChange() {}, onSecondsChange() {} });
+  assert.equal(tree.type, 'div');
+  assert.equal(tree.children.length, 2);
+  const [minutes, seconds] = tree.children;
+  for (const [field, value, unit] of [[minutes, '1', '分'], [seconds, '30', '秒']]) {
+    assert.equal(field.type, 'label');
+    assert.deepEqual(field.children.map((child) => child.type), ['input', 'span'], 'input comes first, unit suffix comes after');
+    assert.equal(field.children[0].props.value, value);
+    assert.equal(field.children[0].props['aria-label'], unit, 'accessible name names the unit even though the visual suffix is after the input');
+    assert.equal(field.children[0].props.inputMode, 'numeric');
+    assert.equal(field.children[1].children[0], unit);
+  }
+  assert.match(clientSource, /'req.requestedTopUp': '模型申请追加：\{summary\}'/);
+  assert.match(clientSource, /'req.requestedTopUp': 'Model requested additional quota: \{summary\}'/);
+  assert.match(clientSource, /record\.topUp === true \? record\.topUpKind : null/);
+  assert.match(clientSource, /topUpKind === 'count' \? \['count', 'permanent'\] : topUpKind === 'time' \? \['time', 'permanent'\] : \['once', 'count', 'time', 'permanent'\]/);
+  assert.match(clientSource, /'req\.topUpHint': '这是额度追加：批准后会累加到当前剩余额度和总额度，不会覆盖原有额度；追加模式下不能选「仅此一次」/);
+});

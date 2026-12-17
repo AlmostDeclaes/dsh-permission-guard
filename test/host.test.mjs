@@ -185,7 +185,7 @@ test('one PTC failure chain defers its only injection to the root; a separate st
   assert.match(nextStepResult.additionalContexts[0].content[0].text, /call permission_request exactly once/);
 });
 
-test('one PTC root with three privileged uses emits one final usage summary instead of intermediate balances', async () => {
+test('one PTC root with three privileged uses stays silent until the last-20% reminder, which is delivered once with a top-up invitation', async () => {
   const f = hostFixture();
   f.apply(f.ctx);
   const rpc = f.rpc.get('/permission-guard');
@@ -195,23 +195,18 @@ test('one PTC root with three privileged uses emits one final usage summary inst
   const next = async () => 'allowed-once';
   const reason = 'escalate sandbox to danger-full-access: verify plugin state';
   const reqExec = { agent: f.main, callId: 'grant-request', rootCallId: 'grant-request', signal: new AbortController().signal };
-  const pending = f.tools.get('permission_request').execute({ targetMode: 'danger-full-access', grantType: 'count', count: 4, reason: 'verify plugin state' }, reqExec);
+  const pending = f.tools.get('permission_request').execute({ targetMode: 'danger-full-access', grantType: 'count', count: 5, reason: 'verify plugin state' }, reqExec);
   await new Promise((resolve) => setImmediate(resolve));
   const snap = await rpc('snapshot', { sessionId: 'main' });
-  assert.equal(snap.ok, true);
   const requestId = snap.value.pendingUserRequests[0]?.id;
-  assert.ok(requestId, 'the editable permission form is pending');
-  const decision = await rpc('decide', { requestId, approved: true, grantType: 'count', count: 4 });
-  assert.equal(decision.ok, true);
-  const approved = await pending;
-  assert.equal(approved.ok, true);
-  assert.match(approved.message, /Permission request APPROVED/);
+  assert.ok(requestId);
+  assert.equal((await rpc('decide', { requestId, approved: true, grantType: 'count', count: 5 })).ok, true);
+  assert.equal((await pending).ok, true);
 
-  // A normal top-level tool outside PTC still gets its concise one-call receipt.
+  // First ordinary use leaves 4/5: charged and marked in the history, but no context receipt is injected.
   assert.equal(await approval({ agent: f.main, toolName: 'plugin_manager', callId: 'standalone', reason }, next), 'allowed-once');
   const standalone = await handler({ name: 'plugin_manager', agent: { id: 'main' }, callId: 'standalone', rootCallId: 'standalone', toolStep: { turn: 2, step: 1 } }, { isError: false, content: [] }, accept);
-  assert.equal(standalone.additionalContexts.length, 1);
-  assert.match(standalone.additionalContexts[0].content[0].text, /^\[permission-guard\] This operation used 1 temporary privileged use \(danger-full-access\)\. 3 of 4 uses remain\./);
+  assert.equal(standalone.additionalContexts, undefined);
 
   const rootId = 'ptc-verify-root';
   const step = { turn: 3, step: 1 };
@@ -222,17 +217,60 @@ test('one PTC root with three privileged uses emits one final usage summary inst
     assert.equal(nested.additionalContexts, undefined, `nested use ${n} must not inject its own context`);
   }
   const root = await handler({ name: 'run_code', agent: { id: 'main' }, callId: rootId, rootCallId: rootId, toolStep: step }, { isError: false, content: [{ type: 'text', text: 'done' }] }, accept);
-  assert.equal(root.additionalContexts.length, 1, 'one PTC root produces exactly one context message for all three uses');
+  assert.equal(root.additionalContexts.length, 1, 'one PTC root produces exactly one context message for the threshold crossing');
   const text = root.additionalContexts[0].content[0].text;
-  assert.equal(text, '[permission-guard] This PTC call used 3 temporary privileged uses (danger-full-access). 0 of 4 uses remain. The grant ended; the effective permission is back to Workspace Write. The temporary permission quota is exhausted. It is no longer active; continue within the original permission. If wider access is still genuinely necessary, stop and submit a new permission_request; do not try to work around the restriction.');
-  assert.equal((text.match(/uses remain/g) ?? []).length, 1, 'intermediate remaining balances are not injected');
-  assert.doesNotMatch(text, /2 of 4|1 of 4|3 of 4 uses remain/);
+  assert.match(text, /^\[permission-guard\] Attention: 1 of 5 temporary privileged uses remain \(20% or less of the original quota\)\./);
+  assert.match(text, /only ONE temporary privileged use remains/);
+  assert.equal((text.match(/call permission_request again to request additional quota/g) ?? []).length, 2, 'both the last-20% and last-use sentences invite a top-up');
+  assert.equal((text.match(/^\[permission-guard\]/gm) ?? []).length, 1);
+  assert.doesNotMatch(text, /This PTC call used|remainingAfter|used 1 temporary privileged use/, 'successful ordinary uses are not reported');
 
   const later = await handler({ name: 'write', agent: { id: 'main' }, callId: 'later', rootCallId: 'later', toolStep: { turn: 4, step: 1 } }, { isError: false, content: [] }, accept);
-  assert.equal(later.additionalContexts, undefined, 'the root consumed every pending receipt, so nothing leaks into a later call');
+  assert.equal(later.additionalContexts, undefined, 'the one reminder was drained and later non-using calls stay silent');
   const finalSnap = await rpc('snapshot', { sessionId: 'main' });
-  assert.equal(finalSnap.value.temporary, null);
-  assert.equal(finalSnap.value.recentUses.filter((use) => use.ownerId === 'main').length, 4, 'all four real uses remain recorded and charged individually');
+  assert.equal(finalSnap.value.temporary.remaining, 1);
+  assert.equal(finalSnap.value.recentUses.filter((use) => use.ownerId === 'main').length, 4);
+
+  // The final use has its own end-of-quota notice: original permission is restored.
+  assert.equal(await approval({ agent: f.main, toolName: 'plugin_manager', callId: `${rootId}:ptc:4`, reason }, next), 'allowed-once');
+  const ended = await handler({ name: 'plugin_manager', agent: { id: 'main' }, callId: 'final-root', rootCallId: 'final-root', toolStep: { turn: 5, step: 1 } }, { isError: false, content: [] }, accept);
+  assert.equal(ended.additionalContexts.length, 1);
+  const endedText = ended.additionalContexts[0].content[0].text;
+  assert.match(endedText, /temporary permission quota is exhausted and has ended/);
+  assert.match(endedText, /original standing permission is restored/);
+  assert.doesNotMatch(endedText, /20% or less|only ONE temporary/);
+  const afterEnd = await rpc('snapshot', { sessionId: 'main' });
+  assert.equal(afterEnd.value.temporary, null);
+  assert.equal(afterEnd.value.recentUses.filter((use) => use.ownerId === 'main').length, 5);
+});
+
+test('first-failure skill injection is remembered per session across a plugin host reload', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-skill-'));
+  const file = path.join(dir, 'ledger.json');
+  const previous = process.env.DSH_PERMISSION_GUARD_STATE;
+  process.env.DSH_PERMISSION_GUARD_STATE = file;
+  try {
+    const marker = '[sandbox: file access denied under workspace-write mode]';
+    const denial = { isError: true, content: [{ type: 'text', text: marker }], error: { message: marker } };
+    const accept = async () => ({ kind: 'accept' });
+    const firstHost = hostFixture(); firstHost.apply(firstHost.ctx);
+    const first = await firstHost.handlers.get('tools/post-execute')[0]({ name: 'write', agent: { id: 'main' }, callId: 'first-call', rootCallId: 'first-call', toolStep: {} }, denial, accept);
+    assert.match(first.additionalContexts[0].content[0].text, /<skill_instructions>/);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).owners.find((owner) => owner.id === 'main').skillInjected, true);
+    // A hot reload creates fresh plugin closures. The per-session marker must come from durable state, not memory.
+    const secondHost = hostFixture(); secondHost.apply(secondHost.ctx);
+    const second = await secondHost.handlers.get('tools/post-execute')[0]({ name: 'write', agent: { id: 'main' }, callId: 'second-call', rootCallId: 'second-call', toolStep: {} }, denial, accept);
+    const reminder = second.additionalContexts[0].content[0].text;
+    assert.doesNotMatch(reminder, /<skill_instructions>/);
+    assert.match(reminder, /^\[permission-guard\] The sandbox denied this call/);
+    assert.equal(secondHost.rpc.get('/permission-guard') !== undefined, true);
+  } finally {
+    process.env.DSH_PERMISSION_GUARD_STATE = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('same rootCallId without a ToolStep is still deduplicated', async () => {

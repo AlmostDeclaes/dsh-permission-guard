@@ -1,6 +1,6 @@
 ---
 name: permission-guard
-description: Handle DSH workspace/sandbox permission denials, request once/count/time/permanent grants, revoke limited quota, and delegate reviewed permissions to subagents.
+description: Handle DSH workspace/sandbox permission denials, request once/count/time/permanent grants or additive count/time top-ups, revoke limited quota, and delegate reviewed permissions to subagents.
 whenToUse: Automatically after a sandbox permission denial or when a task genuinely needs wider access than the current session permission.
 ---
 
@@ -43,7 +43,8 @@ The user can change the requested type and amount. Always obey the returned actu
 - `once` / `count` / `time`: temporary authority is held by the permission guard. For an operation that may cross your original permission, pass `sandbox_permissions` equal to the granted `targetMode` and a short `justification` to the native tool. The guard approves that escalation automatically while quota/active time remains; the user is not prompted again. Do not pass this field for ordinary operations that already fit inside your original boundary.
 - Only operations that **actually exceed the original boundary** spend one count. Reading workspace files, or writing a workspace file while your baseline is already Workspace Write, is not charged. A command that changes system settings outside the workspace does spend one.
 - A timed grant counts only while you are generating/thinking. Tool execution and idle/approval waits are free; every privileged operation still marks a yellow Full access use for the user.
-- Watch quota feedback. At 80% consumption and at the final opportunity (one use left, or 30 seconds of active model time left) you receive a reminder. When exhausted, the temporary authority is gone and the original boundary applies again.
+- Watch quota feedback. Ordinary successful uses are silent; the single last-20% reminder, the last-use reminder, and the final-30-seconds reminder each tell you that if the quota is not enough you may call `permission_request` again to request additional quota. Reminders are safeguards, not automatic approval: wait for the tool result before spending more.
+- **Additive top-up while you hold `count` or `time`:** call the same `permission_request` with the SAME `targetMode` and SAME limited `grantType`, plus the additional `count` or `minutes`/`seconds` you need and a reason. For example, while a 4-use Full access grant has 2 uses left, `permission_request({ targetMode: "danger-full-access", grantType: "count", count: 2, reason: "还需要两次系统修改" })` asks to add 2 uses, yielding 4 total uses with the old remainder preserved. The same applies to time. In this top-up form the user cannot choose `once`; they may also choose permanent. Adding a different limited kind or target is not additive and is refused: relinquish leftover quota first if you truly need a different package.
 - If a native denial arrives **while you already hold a covering temporary grant**, do not submit another request. Retry the exact operation once with `sandbox_permissions` + justification as instructed by the denial notice; the existing grant pays for it.
 
 ### `permission_relinquish`
@@ -63,6 +64,7 @@ A subagent cannot ask the user directly. Its `permission_request` is sent to **y
 `permission_review({ requestId, decision: "approve" | "reject" | "escalate_to_user", grantType?, count?, minutes?, seconds? })`
 
 - `approve`: only within your own standing permission; if the child asks above your standing mode, it can only be backed by your own active temporary `count`/`time` quota (and that quota is deducted). You may include a modified `grantType`/amount. If not authorized the call returns `requires_escalation` and the child stays blocked.
+  - Top-up requests from a child are marked as such: approving them adds the chosen same-kind count/time to the child's existing grant; never choose `once` (or the other limited kind) for a top-up.
 - `reject`: deny immediately.
 - `escalate_to_user`: show the same editable approval form to the human. The child stays blocked until the user decides. Use this whenever you are unsure or cannot self-approve.
 

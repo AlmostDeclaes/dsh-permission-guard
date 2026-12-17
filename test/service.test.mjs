@@ -112,11 +112,10 @@ test('permission_request: user approval uses actual edited type/amount; count on
   assert.equal(snap.recentUses.at(-1).remainingAfter, 2);
   assert.equal(snap.recentUses.at(-1).flash, true);
   const notices = f.service.drainNotices('main');
-  assert.ok(notices.some((text) => /used 1 temporary privileged use/.test(text) && /1 of 3/.test(text) === false));
-  assert.ok(notices.some((text) => /2 of 3 uses remain/.test(text)));
+  assert.deepEqual(notices, [], 'an ordinary charged use is silent; remaining quota stays visible in the UI instead');
 });
 
-test('count grant warnings: 80% and final-use, then exhaustion restores baseline and refuses further claims', async () => {
+test('count warnings: one threshold/last-use reminder with top-up invitation, then silence on ordinary uses and a restored notice at exhaustion', async () => {
   const f = fixture();
   const result = (await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'count', count: 5, reason: 'r' }, {})).result;
   assert.equal(result.ok, true);
@@ -126,15 +125,20 @@ test('count grant warnings: 80% and final-use, then exhaustion restores baseline
     assert.equal(used.approved, true);
   }
   const warn = f.service.drainNotices('main').join('\n');
-  assert.match(warn, /4 of 5 temporary privileged uses are consumed/);
+  assert.match(warn, /1 of 5 temporary privileged uses remain \(20% or less of the original quota\)/);
   assert.match(warn, /only ONE temporary privileged use remains/);
+  assert.equal((warn.match(/call permission_request again to request additional quota/g) ?? []).length, 2, 'both threshold and last-use sentences invite a top-up');
+  assert.equal(warn.match(/^\[permission-guard\]/g)?.length, 1, 'one context message carries both sentences');
   assert.equal(f.service.snapshot('main').temporary.remaining, 1);
   const last = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'u5' });
   assert.equal(last.approved, true);
   assert.equal(last.effectiveMode, 'workspace-write');
   assert.equal(last.remaining, 0);
   assert.equal(f.service.snapshot('main').temporary, null);
-  assert.ok(f.service.drainNotices('main').some((text) => /quota is exhausted/.test(text)));
+  const ended = f.service.drainNotices('main').join('\n');
+  assert.match(ended, /temporary permission quota is exhausted and has ended/);
+  assert.match(ended, /original standing permission is restored/);
+  assert.equal(f.service.drainNotices('main').length, 0, 'the end notice appears once, not on every later call');
   const denied = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'u6' });
   assert.equal(denied.approved, false);
   assert.equal(f.service.snapshot('main').effectiveMode, 'workspace-write');
@@ -192,7 +196,7 @@ test('reject, cancelled and unavailable outcomes never grant anything; already-a
   assert.equal(f.service.snapshot('main').temporary, null);
 });
 
-test('timed grant only ticks during assistant-stream activity; warns at 80% and 30s and expires', async () => {
+test('timed grant only ticks during assistant-stream activity; threshold and last-30s reminders invite a top-up and expiry reports restored permission', async () => {
   const f = fixture();
   const { result } = await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'time', minutes: 2, seconds: 0, reason: 'time-boxed maintenance' }, { grantType: 'time', minutes: 1, seconds: 40 });
   assert.equal(result.ok, true);
@@ -218,8 +222,10 @@ test('timed grant only ticks during assistant-stream activity; warns at 80% and 
   f.clock.now += 45_000; // 85 seconds used, 15 left
   f.service.onAssistantFrame(f.main, { type: 'end', attemptId: 'a1' });
   const injected = f.main.injected.map((m) => m.content[0].text).join('\n');
-  assert.match(injected, /20% or less remaining/);
+  assert.match(injected, /20% or less of its original quota remaining/);
   assert.match(injected, /15 seconds or less/);
+  assert.equal((injected.match(/call permission_request again to request additional quota/g) ?? []).length, 2, 'both the 20% and final-30-second reminders invite a top-up');
+  const injectedAtThreshold = f.main.injected.length;
   assert.equal(f.service.snapshot('main').temporary.remainingMs, 15_000);
 
   f.clock.now += 500_000; // idle again: free
@@ -229,7 +235,10 @@ test('timed grant only ticks during assistant-stream activity; warns at 80% and 
   f.service.onAssistantFrame(f.main, { type: 'end', attemptId: 'a2' });
   assert.equal(f.service.snapshot('main').temporary, null);
   assert.equal(f.service.snapshot('main').effectiveMode, 'workspace-write');
-  assert.match(f.main.injected.map((m) => m.content[0].text).join('\n'), /quota is exhausted/);
+  assert.equal(f.main.injected.length, injectedAtThreshold + 1, 'expiry adds exactly one final notice');
+  const expired = f.main.injected.at(-1).content[0].text;
+  assert.match(expired, /temporary permission quota is exhausted and has ended/);
+  assert.match(expired, /original standing permission is restored/);
   assert.equal(f.service.claimEscalation({ sessionId: 'main', reason: 'escalate sandbox to danger-full-access: x', callId: 't2' }).approved, false);
 });
 
@@ -307,8 +316,15 @@ test('subagent requests go to the direct parent; parent within standing authorit
   assert.equal(used.approved, true);
   assert.equal(used.remaining, 1);
 
-  const second = f.service.request({ targetMode: 'danger-full-access', grantType: 'once', reason: 'another system change' }, f.exec(child, 'child-call-2'));
+  const forbiddenOnce = await f.service.request({ targetMode: 'danger-full-access', grantType: 'once', reason: 'another system change' }, f.exec(child, 'child-call-once'));
+  assert.equal(forbiddenOnce.ok, false);
+  assert.equal(forbiddenOnce.status, 'increase-required');
+  assert.equal(f.sent.length, 1, 'once is rejected before any parent review while a count grant is active');
+  const second = f.service.request({ targetMode: 'danger-full-access', grantType: 'count', count: 1, reason: 'one more privileged operation' }, f.exec(child, 'child-call-2'));
   await tick();
+  assert.match(f.sent[1].text, /quota TOP-UP/);
+  assert.equal(f.service.getRequest(/requestId: (pg-[^\n]+)/.exec(f.sent[1].text)[1]).topUp, true);
+  assert.equal(f.service.getRequest(/requestId: (pg-[^\n]+)/.exec(f.sent[1].text)[1]).topUpKind, 'count');
   const id2 = /requestId: (pg-[^\n]+)/.exec(f.sent[1].text)[1];
   const rejected = await f.service.review(f.main, { requestId: id2, decision: 'reject' }, f.exec(f.main, 'review-2'));
   assert.equal(rejected.ok, true);
@@ -371,17 +387,19 @@ test('parent self-approval above its baseline is limited to its own temporary qu
   assert.equal(cannot.status, 'requires_escalation');
   assert.equal(f.service.getRequest(id2).state, 'waiting_parent', 'child remains waiting so the parent can escalate or reject');
   assert.equal(f.service.snapshot('main').temporary.remaining, 1);
-  // Parent chooses to escalate; user grants only one timed second instead of two uses.
+  // Parent chooses to escalate; the child already holds count quota, so this is a top-up and the user grants only one additional use instead of two.
   const esc = f.service.review(f.main, { requestId: id2, decision: 'escalate_to_user' }, f.exec(f.main, 'r3'));
   await tick();
   assert.equal(f.service.snapshot('main').pendingUserRequests[0].id, id2);
-  f.service.decideFromUser(id2, { approved: true, grantType: 'time', minutes: 0, seconds: 1 });
+  f.service.decideFromUser(id2, { approved: true, grantType: 'count', count: 1 });
   const escResult = await esc;
   assert.equal(escResult.ok, true);
   const childResult = await tooBig;
   assert.equal(childResult.ok, true);
-  assert.equal(childResult.kind, 'time');
-  assert.equal(childResult.grant.totalMs, 1000);
+  assert.equal(childResult.kind, 'count');
+  assert.equal(childResult.merged, true);
+  assert.equal(childResult.grant.total, 3, 'one additional use was added to the child\'s original two');
+  assert.equal(childResult.grant.remaining, 3, 'the child\'s untouched remainder was preserved');
   assert.equal(f.service.snapshot('main').temporary.remaining, 1, 'user-granted escalation does not debit parent');
 });
 
@@ -433,7 +451,7 @@ test('approval policy never: rejecting or aborting a client-transport request ch
   assert.equal(f.approval.count, 0);
 });
 
-test('one-shot redemption records its exact callId and flash, and usage history survives a restart', async () => {
+test('one-shot redemption records its exact callId and flash without a success notice, and usage history survives a restart', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -453,7 +471,7 @@ test('one-shot redemption records its exact callId and flash, and usage history 
     assert.equal(entry.kind, 'once');
     assert.equal(entry.flash, true);
     assert.equal(entry.uses, 1);
-    assert.match(f.service.drainNotices('main').join('\n'), /This operation used 1 temporary privileged use \(danger-full-access\)\. The one-shot danger-full-access ticket is now spent\./);
+    assert.deepEqual(f.service.drainNotices('main'), [], 'the yellow transcript mark is the feedback; no per-use context receipt is injected');
     const f2 = fixture({ stateFile: file, loadFromDisk: true });
     assert.equal(f2.service.useSequence, entry.seq);
     assert.deepEqual(f2.service.snapshot('main').recentUses, [entry], 'marks can be repainted after reload for the same callId');
@@ -482,8 +500,8 @@ test('denial guidance asks once without a grant, then retries the exact call onl
 
 test('user-facing cancel revokes every active temporary grant (count/once/time) without changing baseline or a permanent preset', async () => {
   const f = fixture();
-  await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'count', count: 3, reason: 'count for user cancel' }, {});
   await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'once', reason: 'once for user cancel' }, {});
+  await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'count', count: 3, reason: 'count for user cancel' }, {});
   let snap = f.service.snapshot('main');
   assert.equal(snap.temporary.kind, 'count');
   assert.equal(snap.temporary.remaining, 3);
@@ -516,4 +534,111 @@ test('user-facing cancel revokes every active temporary grant (count/once/time) 
   const permanent = f.service.revokeTemporaryForUser('main');
   assert.equal(permanent.ok, false);
   assert.equal(f.service.snapshot('main').baseMode, 'danger-full-access');
+});
+
+test('count top-up uses the same tool, adds to remaining/total, forbids once, and is invited again at the 20% reminder', async () => {
+  const f = fixture();
+  const initial = await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'count', count: 2, reason: 'two outside edits' }, {});
+  assert.equal(initial.result.ok, true);
+  const reason = 'escalate sandbox to danger-full-access: top-up';
+  const firstUse = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'topup-use-1' });
+  assert.equal(firstUse.approved, true);
+  assert.equal(firstUse.remaining, 1);
+  const lastUseReminder = f.service.drainNotices('main').join('\n');
+  assert.match(lastUseReminder, /only ONE temporary privileged use remains/);
+  assert.match(lastUseReminder, /call permission_request again to request additional quota/);
+
+  const wrongKind = await f.service.request({ targetMode: 'danger-full-access', grantType: 'time', minutes: 1, seconds: 0, reason: 'try to switch kind' }, f.exec(f.main, 'topup-wrong-kind'));
+  assert.equal(wrongKind.ok, false);
+  assert.equal(wrongKind.status, 'increase-must-match');
+  assert.equal(f.service.snapshot('main').pendingUserRequests.length, 0);
+  const topupPromise = f.service.request({ targetMode: 'danger-full-access', grantType: 'count', count: 3, reason: 'three more outside edits' }, f.exec(f.main, 'topup-request'));
+  await tick();
+  const pending = f.service.snapshot('main').pendingUserRequests[0];
+  assert.ok(pending);
+  assert.equal(pending.topUpKind, 'count');
+  const record = f.service.getRequest(pending.id);
+  assert.equal(record.topUp, true);
+  assert.equal(record.topUpKind, 'count');
+  assert.equal(record.temporary.remaining, 1);
+  assert.equal(record.relation, 'upgrade');
+  assert.throws(() => f.service.decideFromUser(pending.id, { approved: true, grantType: 'once' }), (error) => error.code === 'TOPUP_INVALID_TYPE' && /one-shot/i.test(error.message));
+  assert.equal(f.service.getRequest(pending.id).state, 'waiting_user', 'forbidden once choice leaves the top-up pending');
+  f.service.decideFromUser(pending.id, { approved: true, grantType: 'count', count: 3 });
+  const added = await topupPromise;
+  assert.equal(added.ok, true);
+  assert.equal(added.kind, 'count');
+  assert.equal(added.merged, true);
+  assert.equal(added.grant.total, 5);
+  assert.equal(added.grant.remaining, 4);
+  assert.match(added.message, /Quota ADDED/);
+  assert.match(added.message, /not overwritten/);
+  assert.match(added.message, /4 of 5 uses remain/);
+  assert.equal(f.service.snapshot('main').temporary.uses, 1);
+  assert.equal(f.service.drainNotices('main').length, 0);
+
+  const secondUse = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'topup-use-2' });
+  assert.equal(secondUse.remaining, 3);
+  assert.equal(secondUse.message, '', 'ordinary use of topped-up quota is silent');
+  const thirdUse = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'topup-use-3' });
+  assert.equal(thirdUse.remaining, 2);
+  assert.equal(thirdUse.message, '');
+  assert.equal(f.service.drainNotices('main').length, 0);
+  const fourthUse = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'topup-use-4' });
+  assert.equal(fourthUse.remaining, 1);
+  const threshold = f.service.drainNotices('main');
+  assert.equal(threshold.length, 1, 'one context reminder at the threshold');
+  assert.match(threshold[0], /1 of 5 temporary privileged uses remain \(20% or less of the original quota\)/);
+  assert.match(threshold[0], /only ONE temporary privileged use remains/);
+  assert.equal((threshold[0].match(/call permission_request again to request additional quota/g) ?? []).length, 2);
+  const lastUse = f.service.claimEscalation({ sessionId: 'main', reason, callId: 'topup-use-5' });
+  assert.equal(lastUse.remaining, 0);
+  const ended = f.service.drainNotices('main');
+  assert.equal(ended.length, 1);
+  assert.match(ended[0], /exhausted and has ended/);
+  assert.match(ended[0], /original standing permission is restored/);
+  assert.equal(f.service.snapshot('main').temporary, null);
+  assert.equal(f.service.snapshot('main').effectiveMode, 'workspace-write');
+});
+
+test('time top-up adds active milliseconds to the existing grant instead of overwriting and re-arms its safeguards', async () => {
+  const f = fixture();
+  const initial = await approveDirect(f, { targetMode: 'danger-full-access', grantType: 'time', minutes: 1, seconds: 40, reason: 'timed outside work' }, {});
+  assert.equal(initial.result.ok, true);
+  f.service.onAssistantFrame(f.main, { type: 'start', attemptId: 'time-topup-a' });
+  f.clock.now += 70_000;
+  f.service.onAssistantFrame(f.main, { type: 'end', attemptId: 'time-topup-a' });
+  assert.equal(f.main.injected.length, 1, 'last-30-seconds warning is delivered once');
+  assert.match(f.main.injected[0].content[0].text, /30 seconds or less/);
+  assert.match(f.main.injected[0].content[0].text, /call permission_request again to request additional quota/);
+  f.service.onAssistantFrame(f.main, { type: 'start', attemptId: 'time-topup-b' });
+  f.clock.now += 10_000;
+  f.service.onAssistantFrame(f.main, { type: 'end', attemptId: 'time-topup-b' });
+  assert.equal(f.main.injected.length, 2, 'the 20% crossing adds one new reminder, not a per-use stream');
+  assert.match(f.main.injected[1].content[0].text, /20% or less of its original quota remaining/);
+  assert.match(f.main.injected[1].content[0].text, /call permission_request again to request additional quota/);
+  assert.equal(f.service.snapshot('main').temporary.remainingMs, 20_000);
+
+  const topupPromise = f.service.request({ targetMode: 'danger-full-access', grantType: 'time', minutes: 1, seconds: 0, reason: 'more thinking time' }, f.exec(f.main, 'time-topup-request'));
+  await tick();
+  const pending = f.service.snapshot('main').pendingUserRequests[0];
+  assert.ok(pending);
+  assert.equal(f.service.getRequest(pending.id).topUp, true);
+  assert.equal(f.service.getRequest(pending.id).topUpKind, 'time');
+  // The user may edit the increment; the model asked for 60s, the user grants 90s.
+  f.service.decideFromUser(pending.id, { approved: true, grantType: 'time', minutes: 1, seconds: 30 });
+  const added = await topupPromise;
+  assert.equal(added.ok, true);
+  assert.equal(added.kind, 'time');
+  assert.equal(added.merged, true);
+  assert.equal(added.grant.totalMs, 190_000);
+  assert.equal(added.grant.remainingMs, 110_000);
+  assert.equal(added.grant.id, initial.result.grant.id, 'the existing timed grant is extended, not replaced');
+  assert.match(added.message, /Quota ADDED/);
+  assert.match(added.message, /01:30 of additional active model time/);
+  assert.match(added.message, /not overwritten/);
+  assert.equal(f.service.snapshot('main').temporary.kind, 'time');
+  assert.equal(f.service.snapshot('main').temporary.remainingMs, 110_000);
+  assert.equal(f.service.snapshot('main').effectiveMode, 'danger-full-access');
+  assert.equal(f.service.drainNotices('main').length, 0);
 });

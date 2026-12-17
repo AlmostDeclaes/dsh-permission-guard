@@ -83,7 +83,6 @@ export function apply(ctx) {
   const stateFile = resolveStateFile();
   const service = new PermissionGuardService(ctx, { stateFile });
   const skillBody = readSkillBody();
-  const skillInjected = new Set();
   const pendingChildPermissions = new Map();
 
   // DSH 0.3.0-rc.2 may apply profile plugins before optional services such as
@@ -96,12 +95,12 @@ export function apply(ctx) {
     if (tools === undefined || typeof tools.register !== 'function') return;
     const requestDefinition = {
       name: REQUEST_TOOL_NAME,
-      description: 'Request a DSH permission grant from the user, or from your parent agent if you are a subagent. Use after a sandbox permission denial or when a task truly needs wider access. targetMode is the narrowest sufficient mode. grantType: once = one ticket for the next boundary-crossing operation; count = integer `count` privileged uses; time = `minutes` + `seconds` of active model-generation time only; permanent = real standing switch requiring a warning. The user can edit the actual type and amount. A temporary grant is spent only by operations that actually exceed your original permission. Never repeatedly retry a denied operation; ask once with a reason. To request together with an operation, issue this tool call and the operation in the same assistant turn, request first; in PTC await this tool then call the operation.',
+      description: 'Request a DSH permission grant from the user, or from your parent agent if you are a subagent. Use after a sandbox permission denial or when a task truly needs wider access. targetMode is the narrowest sufficient mode. grantType: once = one ticket for the next boundary-crossing operation; count = integer `count` privileged uses; time = `minutes` + `seconds` of active model-generation time only; permanent = real standing switch requiring a warning. The user can edit the actual type and amount. A temporary grant is spent only by operations that actually exceed your original permission. When you already hold an active temporary count/time grant and truly need more, call this SAME tool again with the same targetMode and the same limited grantType to request a quota TOP-UP: the approved amount is ADDED to the existing remaining and total quota, not overwritten; the one-shot option is unavailable while topping up. If you need a different kind or target, relinquish leftover quota first. Never repeatedly retry a denied operation; ask once with a reason. To request together with an operation, issue this tool call and the operation in the same assistant turn, request first; in PTC await this tool then call the operation.',
       parameters: {
         type: 'object', additionalProperties: false,
         properties: {
           targetMode: { type: 'string', enum: [...MODES], description: 'Permission level requested: read-only, workspace-write, or danger-full-access.' },
-          grantType: { type: 'string', enum: [...GRANT_KINDS], description: 'once, count, time, or permanent.' },
+          grantType: { type: 'string', enum: [...GRANT_KINDS], description: 'once, count, time, or permanent. While a count/time grant is active, use that same kind and targetMode to request an additive top-up; the top-up form cannot grant once.' },
           reason: { type: 'string', minLength: 1, maxLength: 2000, description: 'A specific short explanation for the user in their language.' },
           count: { type: 'integer', minimum: 1, maximum: MAX_COUNT, description: 'Required when grantType is count: desired number of boundary-crossing operations.' },
           minutes: { type: 'integer', minimum: 0, maximum: MAX_MINUTES, description: 'When grantType is time: minutes of active model-generation time.' },
@@ -127,7 +126,7 @@ export function apply(ctx) {
 
     const reviewDefinition = {
       name: REVIEW_TOOL_NAME,
-      description: 'Parent-agent review of a subagent permission_request. Only the direct parent may answer. decision approve grants using your own standing authority or by allocating same-kind count/time quota from your active temporary grant (include grantType/count/minutes/seconds to modify the grant); reject denies; escalate_to_user sends the editable form to the human. Approving above your own authority returns requires_escalation and leaves the request pending.',
+      description: 'Parent-agent review of a subagent permission_request. Only the direct parent may answer. decision approve grants using your own standing authority or by allocating same-kind count/time quota from your active temporary grant (include grantType/count/minutes/seconds to modify the grant); reject denies; escalate_to_user sends the editable form to the human. Approving above your own authority returns requires_escalation and leaves the request pending. For count/time top-ups, use the same kind as the child’s active quota and do not choose once: the approved amount is added to the child’s remaining and total quota.',
       parameters: {
         type: 'object', additionalProperties: false,
         properties: {
@@ -382,8 +381,7 @@ export function apply(ctx) {
     const texts = [];
     if (guidance !== null && !guidanceAlreadyDelivered(exec)) {
       rememberGuidance(exec);
-      if (typeof ownerId === 'string' && !skillInjected.has(ownerId)) {
-        skillInjected.add(ownerId);
+      if (typeof ownerId === 'string' && service.claimSkillInjection(ownerId)) {
         // First permission failure: inject only the runtime skill. Its opening
         // section already states the immediate action, avoiding a second
         // overlapping notice. Preserve an adapted retry instruction if a
@@ -399,9 +397,7 @@ export function apply(ctx) {
       return downstream;
     }
     const deferred = takeDeferredContext(exec);
-    const notices = typeof ownerId === 'string'
-      ? service.drainNotices(ownerId, { context: exec?.name === 'run_code' ? 'PTC call' : 'operation' })
-      : [];
+    const notices = typeof ownerId === 'string' ? service.drainNotices(ownerId) : [];
     const allTexts = [...(deferred === null ? [] : [deferred]), ...texts, ...notices].filter((text) => typeof text === 'string' && text.length > 0);
     if (allTexts.length === 0) return downstream;
     return {
