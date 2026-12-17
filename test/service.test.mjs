@@ -453,7 +453,7 @@ test('one-shot redemption records its exact callId and flash, and usage history 
     assert.equal(entry.kind, 'once');
     assert.equal(entry.flash, true);
     assert.equal(entry.uses, 1);
-    assert.match(f.service.drainNotices('main').join('\n'), /used the one-shot danger-full-access ticket and it is now spent.*yellow temporary-permission indicator/);
+    assert.match(f.service.drainNotices('main').join('\n'), /This operation used 1 temporary privileged use \(danger-full-access\)\. The one-shot danger-full-access ticket is now spent\./);
     const f2 = fixture({ stateFile: file, loadFromDisk: true });
     assert.equal(f2.service.useSequence, entry.seq);
     assert.deepEqual(f2.service.snapshot('main').recentUses, [entry], 'marks can be repainted after reload for the same callId');

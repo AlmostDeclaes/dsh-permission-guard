@@ -1,6 +1,6 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.5）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做、并已适配至 `0.3.0-rc.3` 的会话权限插件（`@local/dsh-permission-guard` v2.0.6）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
@@ -65,7 +65,8 @@
 `tools/post-execute` 只把**结构化的失败结果**（`isError: true`）当作候选，并仅读取其规范化的 `error.message`；成功工具输出里引用拒绝日志、源码或测试文案不会触发提示。识别为 DSH 原生沙箱/审批拒绝后，只向下一轮模型上下文追加提示，不重写工具结果、不重试、不代授权：
 
 - **首次权限失败**：只注入一次完整的 `permission-guard` 运行时技能（开头即写明立即行动：不要重试或绕过；确实需要时申请一次最窄足够权限），不再同时追加另一条重复的短通知。
-- **同一模型步骤内**：PTC 的嵌套子调用和根 `run_code`、或同一批的多个失败调用共享 `ToolStep`，按 `ToolStep` 与 `rootCallId` 去重，只得到一份上下文注入。
+- **PTC 在根调用结束统一注入**：内层子调用不各自返回 `additionalContexts`；首次失败得到的技能/提醒先按 `rootCallId` 暂存，到根 `run_code` 的 `tools/post-execute` 才作为一条上下文消息交付。同一模型步骤内的多个失败仍共享 `ToolStep` 去重，只保留最早的一份引导；新的模型步骤失败才附一条简短提醒。
+- **逐次扣费、一次汇报**：同一 PTC 根内每次真实升权仍逐次扣费、逐条标黄并写入 `recentUses`，但根调用结束时只注入一条用量摘要，直接给出本次 PTC 共消耗的临时权限操作数、最终剩余次数/时间与最终阈值提醒；不再逐次输出中间余额。非 PTC 的顶层工具调用仍在它完成时收到自己那一条回执。
 - **后续再次失败**：技能不重复发送，每个新的模型步骤只附一条简短提醒；同时仍按当前授权状态说明应如何正确重试或申请。
 - 首次沙箱拒绝且没有生效授权：停止换命令/换路径/换工具；如果任务确实需要，只调用一次 `permission_request` 申请最窄足够权限，并说明原因。
 - 已有覆盖的一次性/次数/限时授权：明确告诉模型无需再次申请，只重试**完全相同的操作**一次，并带 `sandbox_permissions` 与理由；插件自动扣额放行。
@@ -129,6 +130,16 @@ node test/host.test.mjs
 - 用户主动撤销验收（追加）：临时按次数授权生效（剩余 3 次）时，打开权限菜单实际出现红色危险行「撤销临时权限」；点击后账本中的活动额度立即变为 `revoked`、`remaining:0`，有效权限回到 `workspace-write`，按钮随即显示「工作区内修改」。用户撤销不改永久预设；一次性/计时/按次数统一清理由服务端单测覆盖（48 项测试通过）。
 - HMR 注意：客户端改动可经 HMR 立即更新，但宿主 RPC/服务改动只有重载插件（停用/启用或重启）后才生效；仅更新客户端时点击撤销会显示 `unknown permission-guard endpoint`。
 - 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。
+
+### v2.0.6：一次 PTC 调用内的多次权限使用重复注入上下文
+
+在 DSH rc.3 的一次 PTC `run_code` 里，模型连续三次调用 `plugin_manager`，账本正确逐次扣减 2→1→0，但每次内层调用都立即把一条 `[permission-guard] This operation used ...` 注入到记录中，导致一次 PTC 出现三条 `上下文注入 · permission-guard`。
+
+- **原因**：`lib/service.js` 的 `_finishUse` 每次扣费都把逐次余额文案排进 `notices`；`index.js` 的 `tools/post-execute` 在每个 PTC 内层调用结束都执行 `drainNotices`，与已按 `ToolStep/rootCallId` 去重的拒绝引导不是同一套路径。
+- **修复**：服务层保存结构化的使用回执，`drainNotices` 一次排空时由 `usageBatchMessage` 合并为单个最终摘要（总消耗操作数、最终剩余、最终告警），不再生成中间余额通知；逐次 `recentUses`、黄标与扣费逻辑不变。Host 层让 PTC 内层只把拒绝引导暂存到按所有者+`rootCallId` 索引的 pending 表，根调用结束时把暂存的引导和一次排空的摘要/通知合并成**一条** `createNoticeMessage` 返回。
+- **验证**：新增 Host 回归用例模拟按次数 4 次授权、1 次独立顶层使用后，同一 PTC 根内三次 `plugin_manager`/`danger-full-access` 使用：三个内层回调都没有 `additionalContexts`；根只返回一条 `[permission-guard] This PTC call used 3 temporary privileged uses (danger-full-access). 0 of 4 uses remain. ... quota is exhausted ...`，不含中间余额；账本仍记录 4 条独立使用且临时授权为 null。失败链单次引导回归也改为断言在根调用交付。全套 57 项测试通过。
+- **rc.3 热重载实测**：重载 Host 后，在同一个 PTC 根调用内依次执行两次工作区外写入与一次清理删除，三个底层操作均成功。账本的计时授权逐条记录 3 次真实使用（grant uses 2→3→4），但只在根调用结束时收到一条 `[permission-guard] This PTC call used 3 temporary privileged uses (danger-full-access). 01:38 of active model-generation time remains.`，没有逐次中间余额提示；随后调用 `permission_relinquish` 主动归还剩余 01:31，授权状态为 `revoked`，有效权限回到 `workspace-write`，两个探针文件均已清理。
+
 
 ## 兼容性更新（2026-12-17，DSH 0.3.0-rc.3）
 

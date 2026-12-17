@@ -329,11 +329,36 @@ export function apply(ctx) {
 
   // Denial guidance, model-facing usage/quota notices, and the one-time skill injection.
   // `tools/post-execute` runs for every nested PTC call and AGAIN for the root
-  // `run_code`, so one denied operation reaches this listener more than once.
-  // DSH passes the same ToolStep object to all calls in one model step; keep
-  // step/root delivery markers so a failure chain adds only one message set.
+  // `run_code`. DSH passes the same ToolStep object to all calls in one model
+  // step; keep step/root delivery markers so a failure chain adds only one
+  // message set. Nested calls defer all text to their PTC root, which emits a
+  // single context message containing at most one aggregated usage summary.
   const guidedSteps = new WeakSet();
   const guidedRoots = new Set();
+  const pendingRootContexts = new Map();
+  function isNestedCall(exec) {
+    return typeof exec?.rootCallId === 'string' && typeof exec?.callId === 'string' && exec.rootCallId !== exec.callId;
+  }
+  function pendingContextKey(exec) {
+    if (typeof exec?.rootCallId !== 'string') return null;
+    const owner = typeof exec?.agent?.id === 'string' ? exec.agent.id : '';
+    return `${owner}\u0000${exec.rootCallId}`;
+  }
+  function deferContextToRoot(exec, texts) {
+    if (texts.length === 0) return;
+    const key = pendingContextKey(exec);
+    if (key === null) return;
+    const existing = pendingRootContexts.get(key);
+    pendingRootContexts.set(key, existing === undefined ? texts.join('\n\n') : `${existing}\n\n${texts.join('\n\n')}`);
+    if (pendingRootContexts.size > 4096) pendingRootContexts.delete(pendingRootContexts.keys().next().value);
+  }
+  function takeDeferredContext(exec) {
+    const key = pendingContextKey(exec);
+    if (key === null) return null;
+    const text = pendingRootContexts.get(key);
+    pendingRootContexts.delete(key);
+    return text ?? null;
+  }
   function guidanceAlreadyDelivered(exec) {
     const step = exec?.toolStep;
     if (step !== null && typeof step === 'object' && guidedSteps.has(step)) return true;
@@ -369,14 +394,20 @@ export function apply(ctx) {
         texts.push(guidance.text);
       }
     }
-    if (typeof ownerId === 'string') {
-      for (const notice of service.drainNotices(ownerId)) texts.push(notice);
+    if (isNestedCall(exec)) {
+      deferContextToRoot(exec, texts);
+      return downstream;
     }
-    if (texts.length === 0) return downstream;
+    const deferred = takeDeferredContext(exec);
+    const notices = typeof ownerId === 'string'
+      ? service.drainNotices(ownerId, { context: exec?.name === 'run_code' ? 'PTC call' : 'operation' })
+      : [];
+    const allTexts = [...(deferred === null ? [] : [deferred]), ...texts, ...notices].filter((text) => typeof text === 'string' && text.length > 0);
+    if (allTexts.length === 0) return downstream;
     return {
       ...downstream,
       additionalContexts: [
-        ...texts.map((text) => createNoticeMessage(text)),
+        createNoticeMessage(allTexts.join('\n\n')),
         ...(Array.isArray(downstream?.additionalContexts) ? downstream.additionalContexts : []),
       ],
     };
