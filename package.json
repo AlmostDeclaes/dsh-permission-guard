@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-permission-guard",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "private": true,
   "type": "module",
   "description": "Restores DSH's permission control with official components and adds model-requested once/count/time/permanent grants, editable approval forms, independent clocks, subagent review, and yellow temporary-use marks.",

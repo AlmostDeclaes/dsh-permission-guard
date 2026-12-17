@@ -1,6 +1,6 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.4）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做、并已适配 `0.3.0-rc.2` 的会话权限插件（`@local/dsh-permission-guard` v2.0.5）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
@@ -38,7 +38,7 @@
 不按工具名猜，也不按模型“声称”扣费。DSH 原生工具收到 `sandbox_permissions` 后，由沙箱层确认目标模式并调用 `approval.request`；请求中携带真实 `toolName` 与 `callId`。宿主/客户端在真正放行这次升权前调用 `claimEscalation`，账本按 `callId` 原子扣减一次并返回 `allowed-once`。结果：
 
 - 在基础权限内的读取或写入不会触发审批，不会扣次数/时间；模型即使拿着临时额度做普通事也不收费。
-- 真正越界的 `pwsh`、文件写入、外部命令以及 PTC 内层调用（只要走原生升权）会触发，并由 `claimEscalation` 标记为临时权限使用。
+- 真正越界的 shell 命令（如 `bash` / `pwsh`）、文件写入、外部命令以及 PTC 内层调用（只要走原生升权）会触发，并由 `claimEscalation` 标记为临时权限使用。
 - 重复 `callId` 不会重复扣费；耗尽的授权不会放行。
 - 模型自己不能调用 `claimEscalation` 或 `manualSwitch`：它们是仅连接内可供本插件客户端调用的 RPC；模型工具只能提出申请或自撤。
 
@@ -129,6 +129,17 @@ node test/host.test.mjs
 - 用户主动撤销验收（追加）：临时按次数授权生效（剩余 3 次）时，打开权限菜单实际出现红色危险行「撤销临时权限」；点击后账本中的活动额度立即变为 `revoked`、`remaining:0`，有效权限回到 `workspace-write`，按钮随即显示「工作区内修改」。用户撤销不改永久预设；一次性/计时/按次数统一清理由服务端单测覆盖（48 项测试通过）。
 - HMR 注意：客户端改动可经 HMR 立即更新，但宿主 RPC/服务改动只有重载插件（停用/启用或重启）后才生效；仅更新客户端时点击撤销会显示 `unknown permission-guard endpoint`。
 - 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。
+
+## 兼容性更新（2026-12-17，DSH 0.3.0-rc.3）
+
+运行时 `Runtime.getVersion` 返回 `0.3.0-rc.3`；本次实际活跃的是 `desktop` profile（端口 3080、运行时 bundle 列表一致），旧 `core-020` 不是当前 profile。
+
+- **官方升级指南**：从 rc.2 起（`docs/upgrade-guide/README.md` 的 `v0.3.0-rc.2` 节）只有 Chat 工具/工作目录、`computer-use` 同名技能、CUA 默认启用和 CUA 构建清理四项，均不涉及本插件使用的权限、工具钩子或客户端 slot。
+- **API 对照**：`dsh-tools/lib/index.js` 与 `dsh-tool-registry-ptc/lib/index.js` 和 rc.2 存档字节级一致；运行时 Inspect 也确认 `tools/post-execute`、`approval/request` 仍是 waterfall，权限预设仍有 `catalog()/current()/set()`，官方客户端仍注册 `conversation.input.permission`，`dsh-agent-loop` 仍向 PTC 嵌套调用传递同一 `ToolStep`。
+- **适配**：rc.3 当前 PTC 工具集提供 `tools.bash`，不再有旧示例工具名 `tools.pwsh`；运行时技能示例改用 `tools.bash(...)`，其余 Host 钩子、账本和客户端逻辑通用，无需修改。`engines.dsh` 维持 `^0.3.0-rc.1`，在 SemVer 上已接受 `0.3.0-rc.3`，无需版本豁免。
+- **重新安装**：通过 `plugin_manager.install_bundle` 把工作区包安装到活跃的 `desktop` profile，返回 `stage=enable, changed=true, application=applied, version=2.0.5`。安装后 `desktop/package.json` 依赖为 `"@local/dsh-permission-guard": "link:E:/dsh-Default/dsh-permission-rebuild"` 且 bundle 选择已包含；模型工具列表出现五个权限工具、运行时 `permission-guard` 技能可用；在 rc.3 上调用 `permission_relinquish({})` 返回预期的 `nothing-to-revoke`；窗口底部恢复权限控件，客户端轮询也在新 profile 创建了账本。安装时唯一 warning 是此前已有的 `llm-deepseek-account` 配置项（与插件无关）。
+- **验证**：56 项单测全部通过；Host 测试额外断言技能示例使用 `tools.bash` 且不再出现旧 `tools.pwsh` 示例。
+
 
 ## 兼容性更新（2026-12-16，DSH 0.3.0-rc.2）
 

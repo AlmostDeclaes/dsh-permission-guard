@@ -86,6 +86,8 @@ test('host registers all five model tools, runtime skill and private RPC channel
   assert.equal(f.skills.length, 1);
   assert.equal(f.skills[0].name, 'permission-guard');
   assert.match(f.skills[0].content, /permission_request/);
+  assert.match(f.skills[0].content, /tools\.bash\(/, 'rc.3 PTC example uses the current bash tool name');
+  assert.doesNotMatch(f.skills[0].content, /tools\.pwsh\(/, 'do not recommend the removed pwsh tool name');
   assert.equal(f.rpc.has('/permission-guard'), true);
   const requestTool = f.tools.get('permission_request');
   assert.deepEqual(requestTool.parameters.required, ['targetMode', 'grantType', 'reason']);

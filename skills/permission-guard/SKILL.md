@@ -29,7 +29,7 @@ Ask the user (or your parent agent, for a subagent) for a specific permission gr
 const grant = await tools.permission_request({ targetMode: "danger-full-access", grantType: "count", count: 3, reason: "需要修改工作区外的系统配置" });
 if (grant.ok) {
   // Temporary grants need the native escalation field on the operation that crosses the boundary.
-  const r = await tools.pwsh({ command: "...", workdir: "...", sandbox_permissions: "danger-full-access", justification: "需要修改工作区外的系统配置" });
+  const r = await tools.bash({ command: "...", workdir: "...", sandbox_permissions: "danger-full-access", justification: "需要修改工作区外的系统配置" });
 }
 ```
 
