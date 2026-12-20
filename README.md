@@ -1,12 +1,12 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做、并已适配至 `0.3.0-rc.3` 的会话权限插件（`@local/dsh-permission-guard` v2.0.7）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做、并已适配至 `0.3.0-rc.3` 的会话权限插件（`@local/dsh-permission-guard` v2.0.8）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
 ## 使用界面
 
-- **权限按钮**：复用 `@deepseek-ai/dsh-client-ui-primitives` 的官方 `Menu`、`RiskConfirmation`、`PermissionIcon*` 和 `IconChevronDownOutlineRegular`，不再手写菜单或风险弹窗。原版的勾选状态、三档/自动模式、风险勾选确认、键盘操作由官方组件负责。
+- **权限按钮**：复用 `@deepseek-ai/dsh-client-ui-primitives` 的官方 `Menu`、`RiskConfirmation`、`PermissionIcon*` 和 `IconChevronDownOutlineRegular`，不再手写菜单或风险弹窗。原版的勾选状态、三档/自动模式、风险勾选确认、键盘操作由官方组件负责。**生成期间也可随时点击并确认**：本插件不复用输入栏给其他工具的 `locked` 禁用状态，只在本插件自己的提交中或会话离线时禁用；会话绑定在首次渲染后才就绪或重启恢复时，轮询会自动解除过期的离线状态。切换立即更新 DSH 原生预设与账本；插件不会在切换时向模型 `inject`，模型在下一次原生请求的运行时上下文中看到新权限（DSH 原生 `setSandboxMode` 对后续受限调用立即生效，模型可见的策略上下文在每个新请求前读取）。
 - **非活跃子代理**：点开其他会话中已经停止、没有活跃会话实例的子代理时，权限控件按官方 `PermissionSelect` 的只读 `Custom` 外观显示（本插件中文/英文字典沿用官方名称规则），不轮询 `permission-guard` 账本，不显示内部会话 UUID 或 `session is not live` 错误，也不会打开切换菜单。
 - **临时额度显示**：临时授权激活时，按钮显示申请的权限名及实时余额（`· 剩余 N 次` 或 `MM:SS`）。剩最后一次、最后 30 秒或达到 80% 阈值时转为黄色告警。
 - **临时权限图标**：每次实际消耗临时权限后，在对应 DSH 工具调用行 `[data-chat-call-id]` 原有图标前只加一个黄色的 DSH 官方档位图标，按临时授权的 `target` 选择：仅可查看 / 工作区内修改 / 完全权限（16px，使用官方 `PermissionIcon*` 的 SVG 路径）。不加边框、底色或文字徽标，也不替换任何官方工具渲染器。映射按真实工具 `callId` 关联并持久化在账本中，刷新或重启后仍能重画。
@@ -132,6 +132,12 @@ node test/host.test.mjs
 - 用户主动撤销验收（追加）：临时按次数授权生效（剩余 3 次）时，打开权限菜单实际出现红色危险行「撤销临时权限」；点击后账本中的活动额度立即变为 `revoked`、`remaining:0`，有效权限回到 `workspace-write`，按钮随即显示「工作区内修改」。用户撤销不改永久预设；一次性/计时/按次数统一清理由服务端单测覆盖（48 项测试通过）。
 - HMR 注意：客户端改动可经 HMR 立即更新，但宿主 RPC/服务改动只有重载插件（停用/启用或重启）后才生效；仅更新客户端时点击撤销会显示 `unknown permission-guard endpoint`。
 - 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。
+
+### v2.0.8：生成期间权限按钮置灰且重启后不恢复
+
+- **根因**：`PermissionControl` 用首次渲染时的 `!isLive()` 初始化 `offline`，并让轮询副作用在 `offline` 时直接 `return`；DSH 刚重启打开会话时 `ctx.sessions.binding(sessionId)?.session` 尚未就绪，`offline=true` 就被永久锁住，即使会话早已活跃、账本正常也永远不再拉快照。与此同时触发器与 `RiskConfirmation` 还把 composer 传入的 `locked` 当作禁用条件；生成期间的 `locked` 把按钮置灰。
+- **修复**：轮询不再因 `offline` 提前停止；每 500 ms 检查 `isLive()`，只要绑定已就绪就清除 `offline` 并读取新快照，成功返回也清除；归档/真正未知会话仍不发起无谓的 `snapshot` RPC，再次变为活跃时自动恢复。触发按钮、风险确认和目录重试只受插件自身 `busy`（提交中或离线）控制，不再因 `locked` 置灰。切换仍调用 DSH 原生 `permissionPresets.set` 并同步账本；切换不调用 `agent.inject`，因此模型只在当前回答结束后的下一次请求中获得新的权限上下文，不会收到插件的提前通知。
+- **验证**：`client.test.mjs` 更新旧断言，检查不再存在 `if (offline) return undefined`、含活跃时 `setOffline(false)` 与成功快照恢复、且不再存在 `disabled: locked || busy`。全部 61 项测试通过。实际桌面窗口辅助功能树在模型正在生成时显示 `Button expanded=false "访问模式，当前：工作区内修改"`（未标记 `disabled`），且本次未代替用户点击或修改权限设置。
 
 ### v2.0.7：提醒噪声、追加额度、时间输入顺序与每会话技能只注入一次
 

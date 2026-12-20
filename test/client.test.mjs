@@ -68,7 +68,7 @@ test('client exports official-slot plugin and does not throw during registration
   assert.ok(registrations.get('conversation.composer').options.priority < 0, 'must run before the shipped composer chain entries');
 });
 
-test('inactive session is read-only and never polls snapshot RPC', async () => {
+test('inactive session stays read-only without RPC, while stale offline recovers and locked never disables the permission control', async () => {
   const exports = loadClient();
   const dead = makeClientContext({ live: false });
   exports.apply(dead.ctx);
@@ -78,8 +78,12 @@ test('inactive session is read-only and never polls snapshot RPC', async () => {
   assert.equal(await injected.snapshot(), null);
   assert.equal(await injected.revokeTemporary(), null);
   assert.equal(dead.rpcCalls(), 0, 'idle archived subagent must not hit snapshot/revoke RPC');
-  assert.match(clientSource, /setOffline\(true\)/);
-  assert.match(clientSource, /if \(offline\) return undefined;/);
+  assert.match(clientSource, /setOffline\(true\)/, 'an archived session still takes the read-only offline state');
+  assert.doesNotMatch(clientSource, /if \(offline\) return undefined;/, 'offline must not stop the liveness poll forever');
+  assert.match(clientSource, /if \(active\) setOffline\(false\);/, 'a live binding clears a stale offline state on the next poll');
+  assert.match(clientSource, /setOffline\(false\);[\s\S]{0,220}if \(next === null \|\| next === undefined\)/, 'a successful snapshot also clears offline');
+  assert.doesNotMatch(clientSource, /disabled: locked \|\| busy/, 'DSH locked during generation must not grey out this permission control');
+  assert.match(clientSource, /disabled: busy,/);
   assert.match(clientSource, /return \/\^\[a-z0-9\]\+\(-\[a-z0-9\]\+\)\*\$\/\.test\(name\) \? titleCaseKebab\(name\) : name/);
 });
 

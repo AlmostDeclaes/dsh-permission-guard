@@ -419,16 +419,25 @@ window.__ModuleLoader__.load({
       }, []);
 
       useEffect(() => {
-        if (offline) return undefined;
         let active = true;
         const pull = async () => {
           try {
             if (typeof isLive === 'function' && !isLive()) {
-              if (active) { setSnapshotFailure(null); setGrant(null); setOffline(true); }
+              if (active) { setSnapshotFailure(null); setGrant(null); setOffline(true); lastSeqRef.current = null; }
               return;
             }
+            // Liveness can become available after the first paint (and can
+            // return after a restart). Recover on the next poll instead of
+            // leaving the control permanently disabled by a stale mount-time
+            // `offline` value. Archived sessions still make no snapshot RPC.
+            if (active) setOffline(false);
             const next = await fetchSnapshot();
-            if (!active || next === null || next === undefined) return;
+            if (!active) return;
+            if (next === null || next === undefined) {
+              if (typeof isLive === 'function' && !isLive()) { setGrant(null); setOffline(true); }
+              return;
+            }
+            setOffline(false);
             const now = Date.now();
             receivedAtRef.current = now;
             setReceiving(now);
@@ -477,7 +486,7 @@ window.__ModuleLoader__.load({
           clearInterval(interval);
           if (flashTimerRef.current !== null) { clearTimeout(flashTimerRef.current); flashTimerRef.current = null; }
         };
-      }, [offline, isLive]);
+      }, [isLive]);
 
       const temp = grant?.temporary ?? null;
       useEffect(() => {
@@ -492,7 +501,7 @@ window.__ModuleLoader__.load({
         return h(Fragment, null,
           h('style', { 'data-permission-guard-style': 'true' }, CSS),
           h('span', { className: 'pg-anchor' },
-            h('button', { type: 'button', className: 'pg-catalogFallback', title: tt('catalog.unavailable') + ': ' + loadFailure, disabled: locked, onClick: () => { setCatalog(null); setLoadFailure(null); }, }, tt('catalog.unavailable') + ' · ' + tt('catalog.retry') + ' · ' + loadFailure)));
+            h('button', { type: 'button', className: 'pg-catalogFallback', title: tt('catalog.unavailable') + ': ' + loadFailure, disabled: offline, onClick: () => { setCatalog(null); setLoadFailure(null); }, }, tt('catalog.unavailable') + ' · ' + tt('catalog.retry') + ' · ' + loadFailure)));
       }
 
       const rawCurrent = selection.currentValue;
@@ -584,7 +593,10 @@ window.__ModuleLoader__.load({
       const trigger = h('button', {
         type: 'button', className: 'pg-trigger' + (flashOn ? ' pg-triggerFlash' : '') + (warn ? ' pg-triggerWarn' : ''),
         'aria-label': ariaLabel, 'aria-haspopup': 'menu', 'aria-expanded': open, title,
-        disabled: locked || busy,
+        // DSH accepts permission-preset changes at any time; while a turn is
+        // streaming the native runtime simply tells the model at the next turn.
+        // `locked` belongs to the other composer tools, not this control.
+        disabled: busy,
         onClick: () => { if (open) setOpen(false); else { setFailure(null); setOpen(true); } },
       },
       h('span', { className: 'pg-triggerIcon', 'aria-hidden': 'true' }, modeIcon(shownValue, false, 16)),
@@ -602,7 +614,7 @@ window.__ModuleLoader__.load({
         closeLabel: tt('confirm.close'),
         confirmLabel: tt(auto ? 'auto.confirm.enable' : 'confirm.enable'),
         acknowledged,
-        disabled: locked || busy,
+        disabled: busy,
         onAcknowledgedChange: setAcknowledged,
         onCancel: closeConfirmation,
         onConfirm: confirmSwitch,
