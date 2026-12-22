@@ -348,9 +348,27 @@ window.__ModuleLoader__.load({
         if (text !== '') wanted.set(use.useId, { text, kind: use.kind, mode: exactMode(use.target ?? FULL_ACCESS) });
       }
       let painted = 0;
-      for (const row of document.querySelectorAll('[data-chat-call-id]')) {
+      const rows = Array.from(document.querySelectorAll('[data-chat-call-id]'));
+      const renderedIds = new Set(rows.map((row) => row.getAttribute('data-chat-call-id')).filter((id) => id !== null));
+      const modeOrder = ['read-only', 'workspace-write', 'danger-full-access'];
+      for (const row of rows) {
         const id = row.getAttribute('data-chat-call-id');
-        const mark = id === null ? undefined : wanted.get(id);
+        let mark = id === null ? undefined : wanted.get(id);
+        if (mark === undefined && id !== null) {
+          // DSH unmounts a collapsed program call's SubCallList. Its inner
+          // privileged rows then vanish from the DOM, but the outer root row
+          // (id without the `:ptc:n` suffix) remains. When no charged child
+          // row is currently rendered, mirror the same icon on that outer row.
+          const prefix = id + ':';
+          const childMarks = [];
+          for (const [useId, candidate] of wanted) if (useId.startsWith(prefix)) childMarks.push([useId, candidate]);
+          if (childMarks.length > 0 && !childMarks.some(([useId]) => renderedIds.has(useId))) {
+            let mode = childMarks[0][1].mode;
+            for (const [, candidate] of childMarks) if (modeOrder.indexOf(candidate.mode) > modeOrder.indexOf(mode)) mode = candidate.mode;
+            const last = childMarks[childMarks.length - 1][1];
+            mark = { text: last.text, kind: last.kind, mode };
+          }
+        }
         if (mark !== undefined) {
           if (row.getAttribute('data-permission-guard-temp-use') !== mark.kind) row.setAttribute('data-permission-guard-temp-use', mark.kind ?? 'true');
           if (row.getAttribute('data-permission-guard-temp-label') !== mark.text) row.setAttribute('data-permission-guard-temp-label', mark.text);

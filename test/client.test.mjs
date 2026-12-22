@@ -167,3 +167,58 @@ test('time inputs render before their unit suffixes, and top-up mode offers no o
   assert.match(clientSource, /topUpKind === 'count' \? \['count', 'permanent'\] : topUpKind === 'time' \? \['time', 'permanent'\] : \['once', 'count', 'time', 'permanent'\]/);
   assert.match(clientSource, /'req\.topUpHint': '这是额度追加：批准后会累加到当前剩余额度和总额度，不会覆盖原有额度；追加模式下不能选「仅此一次」/);
 });
+
+test('collapsed PTC root mirrors the yellow temporary-use icon from hidden subcalls and removes it when expanded', () => {
+  const root = new FakeRow('call-root');
+  const unrelated = new FakeRow('call-root-other');
+  let rows = [root, unrelated];
+  const fakeDocument = {
+    body: {},
+    querySelectorAll(selector) {
+      if (selector === '[data-chat-call-id]') return rows;
+      if (selector === '[data-permission-guard-temp-use]') return rows.filter((row) => row.hasAttribute('data-permission-guard-temp-use'));
+      return [];
+    },
+  };
+  const exports = loadClient({ document: fakeDocument, MutationObserver: class { observe() {} disconnect() {} } });
+  const { ctx, registrations, disposers } = makeClientContext();
+  exports.apply(ctx);
+  try {
+    const injected = registrations.get('conversation.input.permission').options.inject('session-test');
+    const uses = [
+      { seq: 10, ownerId: 'session-test', useId: 'call-root:ptc:1', kind: 'count', remainingAfter: 2, target: 'workspace-write', flash: true },
+      { seq: 11, ownerId: 'session-test', useId: 'call-root:ptc:2', kind: 'count', remainingAfter: 1, target: 'danger-full-access', flash: true },
+    ];
+    injected.markSnapshotUses(uses);
+    assert.equal(root.getAttribute('data-permission-guard-temp-use'), 'count', 'the collapsed root carries the outer icon marker');
+    assert.equal(root.getAttribute('data-permission-guard-temp-mode'), 'danger-full-access', 'multiple hidden uses use the most privileged icon');
+    assert.equal(root.getAttribute('data-permission-guard-temp-label'), '临时权限 · 剩 1 次', 'the latest hidden use supplies the diagnostic label');
+    assert.equal(unrelated.getAttribute('data-permission-guard-temp-use'), null, 'a different root with a similar prefix is not decorated');
+
+    // Expanding mounts the two real subcall rows. Only those inner rows should
+    // carry icons; the outer row returns to its untouched appearance.
+    const first = new FakeRow('call-root:ptc:1');
+    const second = new FakeRow('call-root:ptc:2');
+    rows = [root, unrelated, first, second];
+    injected.markSnapshotUses(uses);
+    assert.equal(root.getAttribute('data-permission-guard-temp-use'), null, 'outer icon is cleared when the inner rows are visible');
+    assert.equal(first.getAttribute('data-permission-guard-temp-use'), 'count');
+    assert.equal(first.getAttribute('data-permission-guard-temp-mode'), 'workspace-write');
+    assert.equal(second.getAttribute('data-permission-guard-temp-use'), 'count');
+    assert.equal(second.getAttribute('data-permission-guard-temp-mode'), 'danger-full-access');
+
+    // Collapsing unmounts the subcall rows again: the mirror returns.
+    rows = [root, unrelated];
+    injected.markSnapshotUses(uses);
+    assert.equal(root.getAttribute('data-permission-guard-temp-use'), 'count');
+    assert.equal(root.getAttribute('data-permission-guard-temp-mode'), 'danger-full-access');
+
+    // A fresh snapshot without charged uses clears the collapsed outer marker too.
+    injected.markSnapshotUses([]);
+    assert.equal(root.hasAttribute('data-permission-guard-temp-use'), false);
+    assert.equal(root.hasAttribute('data-permission-guard-temp-label'), false);
+    assert.equal(root.hasAttribute('data-permission-guard-temp-mode'), false);
+  } finally {
+    for (const dispose of disposers.reverse()) { try { dispose(); } catch { /* none */ } }
+  }
+});
