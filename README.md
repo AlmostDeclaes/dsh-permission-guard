@@ -1,6 +1,6 @@
 # 权限守卫 · Permission guard
 
-为 DSH `0.3.0-rc.1` 重做、并已适配至 `0.3.0-rc.3` 的会话权限插件（`@local/dsh-permission-guard` v2.0.9）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
+为 DSH `0.3.0-rc.1` 重做，并已适配至 `0.4.0-rc.1` 的会话权限插件（`@local/dsh-permission-guard` v2.1.0）。它保留 DSH 原生沙箱作为唯一执法层，用官方组件恢复权限控件，并补上模型可主动申请、用户可编辑的授权流程。
 
 > **制作说明**：本插件从需求分析、协议调研、设计、编码、测试、界面验收到文档与发布，全程由 AI 编程代理（DeepSeek Harness）制作；用户负责提出需求、确认授权并验收。
 
@@ -133,7 +133,12 @@ node test/host.test.mjs
 - HMR 注意：客户端改动可经 HMR 立即更新，但宿主 RPC/服务改动只有重载插件（停用/启用或重启）后才生效；仅更新客户端时点击撤销会显示 `unknown permission-guard endpoint`。
 - 待人工或后续确认：计时授权的倒计时条与时间警告、用户在表单中改选永久时的二次风险确认、输入非默认的分钟/秒数、子代理审批/额度划拨。这些逻辑有单元测试覆盖，但未逐项在真实 GUI 点击验收。
 
-### v2.0.9：折叠的 PTC 外层显示临时权限图标
+### v2.1.0：DSH 0.4.0-rc.1 升级兼容
+
+- **问题**：DSH 自动升级到 `0.4.0-rc.1` 后，桌面日志显示 `skipping profile bundle "@local/dsh-permission-guard": ... requirements {"engines.dsh":"^0.3.0-rc.1"}`。插件代码与账本没有问题；旧声明把整个 0.4 系列都排除在 SemVer 范围之外，启动器因此整包跳过，五个权限工具和客户端控件都没有加载。
+- **修复**：`package.json` 升至 `2.1.0`，`engines.dsh` 从 `^0.3.0-rc.1` 改为 `^0.3.0-rc.1 || ^0.4.0-rc.1`，保留旧版支持并接受 `0.4.0-rc.1` 及后续 0.4 prerelease/正式版；没有使用任何版本豁免。
+- **0.4 接口核对**：按升级指南 v0.4.0-alpha.3 → v0.3.0-rc.4 核对插件实际使用的面：`tools.register`、`tools/post-execute` 的 `additionalContexts`、`approval/request` 的 `allowed-once` 词表、`permissionPresets.set(session,name)`/`current(session)`、`ctx.subagents.startActivation`、`conversation.input.permission`/`conversation.composer` 客户端插槽及官方 `Menu`/`RiskConfirmation` 入口都保持兼容；本插件已经使用 `ctx.on(..., { prepend: true })` 对象参数，无需迁移。`llm-type-map-declarations` 只影响 TypeScript 声明，纯 JS 运行时消息结构未变。
+- **验证**：现有 62 项单测全部通过（ledger 14、guidance 11、host 12、service 19、client 6）。真实 DSH 0.4.0-rc.1 中 `plugin_manager.set_bundle('@local/dsh-permission-guard', enabled=true)` 返回 `application: applied`；五个权限工具重新出现在运行时会话，`permission_relinquish` 正常返回本会话无剩余临时额度；客户端 `Slots` 检查 `conversation.input.permission` 的占用者中本插件（priority -100）`active:true`，官方内置项（priority 0）被覆盖。账本及历史会话保留，未清除或重建；未调整其他插件或版本豁免。
 
 - **原因**：`ToolCallBranch` 给外层 PTC 根行和内层子调用都写了 `data-chat-call-id`；使用记录里的 `useId` 是 `<rootCallId>:ptc:<n>`。展开时内层行挂载，现有精确匹配能正常标黄；折叠时 `ProgramCallBranch` 不渲染 `SubCallList`，内层行整个从 DOM 消失，外层根行 ID 又不等于任何 `useId`，于是图标看不到。
 - **修复**：`paintTemporaryUseMarks` 先记录当前已渲染的全部 `callId`。对没有直接使用记录的根行，按 `${id}:` 前缀查找对应子使用；如果找到子使用且它们没有任何行渲染在 DOM 中，就给根行写同一组 `data-permission-guard-temp-*` 属性，复用已有的官方黄色 `PermissionIcon*` 路径和 `::before` 位置样式。多个隐藏子使用的 `target` 不同时取最高档位的图标，诊断标签取最新一次使用；前缀必须带冒号，不会误标相似 ID。展开后子行存在，根行不再聚合、旧属性会被清除；快照里没有使用时也会清除外层标记。
